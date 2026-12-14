@@ -2,7 +2,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPFonts.dart';
+import '../TPTool/TPHomeProgress.dart';
+import '../TPTool/TPLocalProvider.dart';
+import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPText.dart';
 import 'TPDialogWidgets.dart';
 
@@ -15,6 +19,8 @@ enum TPDiceDialogKind {
   fortuneResult,
 }
 
+typedef TPDiceWheelAnchor = ({LayerLink link, Size size});
+
 /// 骰子、签到和幸运转盘的弹窗内容。
 class TPDiceDialog extends StatelessWidget {
   const TPDiceDialog({
@@ -22,11 +28,19 @@ class TPDiceDialog extends StatelessWidget {
     required this.kind,
     required this.onClose,
     this.onNext,
+    this.onClaimCheckIn,
+    this.wheelAnchor,
+    this.checkInDay = 1,
+    this.completedCheckInDays = 0,
   });
 
   final TPDiceDialogKind kind;
   final VoidCallback onClose;
   final ValueChanged<TPDiceDialogKind>? onNext;
+  final VoidCallback? onClaimCheckIn;
+  final TPDiceWheelAnchor? wheelAnchor;
+  final int checkInDay;
+  final int completedCheckInDays;
 
   void _advance(TPDiceDialogKind kind) {
     final onNext = this.onNext;
@@ -42,18 +56,23 @@ class TPDiceDialog extends StatelessWidget {
     return switch (kind) {
       TPDiceDialogKind.notEnoughDice => _TPDiceUnavailable(
         onPressed: () => _advance(TPDiceDialogKind.bonusWheelReveal),
+        wheelAnchor: wheelAnchor,
       ),
       TPDiceDialogKind.bonusWheelReveal => _TPDiceWheelReveal(
         onPressed: () => _advance(TPDiceDialogKind.dailyCheckIn),
       ),
       TPDiceDialogKind.dailyCheckIn => _TPDiceCheckIn(
-        onContinue: () => _advance(TPDiceDialogKind.checkInGuide),
+        onContinue:
+            onClaimCheckIn ?? () => _advance(TPDiceDialogKind.checkInGuide),
         onClose: onClose,
+        isDailyCheckIn: onClaimCheckIn != null,
+        currentDay: checkInDay,
+        completedDays: onClaimCheckIn == null ? 1 : completedCheckInDays,
       ),
       TPDiceDialogKind.checkInGuide => _TPDiceCheckInGuide(
         onPressed: () => _advance(TPDiceDialogKind.fortuneReward),
       ),
-      TPDiceDialogKind.fortuneReward => _TPDiceFortuneReward(
+      TPDiceDialogKind.fortuneReward => TPDiceTileReward(
         onPressed: () => _advance(TPDiceDialogKind.fortuneResult),
         onClose: onClose,
       ),
@@ -64,70 +83,115 @@ class TPDiceDialog extends StatelessWidget {
 
 /// 骰子不足时，突出棋盘上的骰子并提供寻找入口。
 class _TPDiceUnavailable extends StatelessWidget {
-  const _TPDiceUnavailable({required this.onPressed});
+  const _TPDiceUnavailable({
+    required this.onPressed,
+    required this.wheelAnchor,
+  });
 
   final VoidCallback onPressed;
+  final TPDiceWheelAnchor? wheelAnchor;
 
   @override
   Widget build(BuildContext context) {
-    return TPDialogStage(
+    const notice = TPDialogMotion(
+      effect: TPDialogEffect.rise,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Color(0xFFFAEFDC),
+          border: Border.fromBorderSide(
+            BorderSide(color: Color(0xFFFBF6B5), width: 2),
+          ),
+          borderRadius: BorderRadius.all(Radius.circular(24)),
+        ),
+        child: Center(
+          child: TPText(
+            text: 'Not enough dice to roll',
+            color: Color(0xFF58150E),
+            weight: FontWeight.w700,
+            size: 15,
+          ),
+        ),
+      ),
+    );
+    const plate = TPDialogMotion(
+      effect: TPDialogEffect.fade,
+      child: DecoratedBox(
+        key: ValueKey('tp-dice-empty-panel'),
+        decoration: BoxDecoration(
+          color: Color(0xFF700D0D),
+          borderRadius: BorderRadius.all(Radius.circular(10)),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(7),
+          child: _TPDiceImage('assets/image/dice/tp_dice_roll_die.png'),
+        ),
+      ),
+    );
+    final findIt = Positioned(
+      left: 78,
+      top: 616,
+      width: 219,
+      height: 73,
+      child: TPDialogMotion(
+        effect: TPDialogEffect.rise,
+        delay: const Duration(milliseconds: 100),
+        child: _TPDiceOrangeButton(label: 'Find it', onPressed: onPressed),
+      ),
+    );
+    final anchor = wheelAnchor;
+    if (anchor == null) {
+      return TPDialogStage(
+        children: [
+          const Positioned(
+            left: 69,
+            top: 296,
+            width: 243,
+            height: 36,
+            child: notice,
+          ),
+          const Positioned(
+            left: 119,
+            top: 351,
+            width: 136,
+            height: 136,
+            child: plate,
+          ),
+          findIt,
+        ],
+      );
+    }
+
+    // Follow the actual wheel so scrolling and viewport scaling use one transform.
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
       children: [
-        const Positioned(
-          left: 69,
-          top: 296,
-          width: 243,
-          height: 36,
-          child: TPDialogMotion(
-            effect: TPDialogEffect.rise,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Color(0xFFFAEFDC),
-                border: Border.fromBorderSide(
-                  BorderSide(color: Color(0xFFFBF6B5), width: 2),
-                ),
-                borderRadius: BorderRadius.all(Radius.circular(24)),
-              ),
-              child: Center(
-                child: TPText(
-                  text: 'Not enough dice to roll',
-                  color: Color(0xFF58150E),
-                  weight: FontWeight.w700,
-                  size: 15,
-                ),
-              ),
-            ),
-          ),
-        ),
-        const Positioned(
-          left: 119,
-          top: 351,
-          width: 136,
-          height: 136,
-          child: TPDialogMotion(
-            effect: TPDialogEffect.celebration,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Color(0xFF700D0D),
-                borderRadius: BorderRadius.all(Radius.circular(10)),
-              ),
-              child: Padding(
-                padding: EdgeInsets.all(7),
-                child: _TPDiceImage('assets/image/dice/tp_dice_roll_die.png'),
+        Positioned.fromRect(
+          rect: Offset.zero & anchor.size,
+          child: IgnorePointer(
+            child: CompositedTransformFollower(
+              link: anchor.link,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.center,
+              followerAnchor: Alignment.center,
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  plate,
+                  Positioned(
+                    left: (anchor.size.width - 243) / 2,
+                    bottom: anchor.size.height + 19,
+                    width: 243,
+                    height: 36,
+                    child: notice,
+                  ),
+                ],
               ),
             ),
           ),
         ),
-        Positioned(
-          left: 78,
-          top: 616,
-          width: 219,
-          height: 73,
-          child: TPDialogMotion(
-            effect: TPDialogEffect.rise,
-            delay: const Duration(milliseconds: 100),
-            child: _TPDiceOrangeButton(label: 'Find it', onPressed: onPressed),
-          ),
-        ),
+        TPDialogStage(children: [findIt]),
       ],
     );
   }
@@ -135,12 +199,14 @@ class _TPDiceUnavailable extends StatelessWidget {
 
 /// 签到、开奖和退出提示共用的转盘背景。
 class TPDiceWheelBackdrop extends StatelessWidget {
-  const TPDiceWheelBackdrop({super.key});
+  const TPDiceWheelBackdrop({super.key, this.previewWheel});
+
+  final Widget? previewWheel;
 
   @override
   Widget build(BuildContext context) {
-    return const DecoratedBox(
-      decoration: BoxDecoration(
+    return DecoratedBox(
+      decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -149,8 +215,8 @@ class TPDiceWheelBackdrop extends StatelessWidget {
       ),
       child: TPDialogStage(
         children: [
-          Positioned.fill(child: _TPDiceArt('wheel_background')),
-          Positioned(
+          const Positioned.fill(child: _TPDiceArt('wheel_background')),
+          const Positioned(
             left: 0,
             top: 545,
             right: 0,
@@ -166,17 +232,18 @@ class TPDiceWheelBackdrop extends StatelessWidget {
               ),
             ),
           ),
-          Positioned(
-            left: 313,
-            top: 39,
-            width: 50,
-            height: 50,
-            child: Padding(
-              padding: EdgeInsets.all(5),
-              child: _TPDiceImage('assets/image/dice/tp_dice_home.png'),
+          if (previewWheel == null)
+            const Positioned(
+              left: 313,
+              top: 39,
+              width: 50,
+              height: 50,
+              child: Padding(
+                padding: EdgeInsets.all(5),
+                child: _TPDiceImage('assets/image/dice/tp_dice_home.png'),
+              ),
             ),
-          ),
-          Positioned(
+          const Positioned(
             left: 14,
             top: 83,
             width: 348,
@@ -188,23 +255,25 @@ class TPDiceWheelBackdrop extends StatelessWidget {
             top: 248,
             width: 312,
             height: 312,
-            child: _TPDiceWheelFace(),
+            child: previewWheel ?? const _TPDiceWheelFace(),
           ),
-          Positioned(
-            left: 139,
-            top: 345,
-            width: 98,
-            height: 98,
-            child: IgnorePointer(child: _TPDiceArt('wheel_center')),
-          ),
-          Positioned(
-            left: 78,
-            top: 616,
-            width: 219,
-            height: 73,
-            child: _TPDiceOrangeButton(label: 'Spin'),
-          ),
-          Positioned(
+          if (previewWheel == null) ...[
+            const Positioned(
+              left: 139,
+              top: 345,
+              width: 98,
+              height: 98,
+              child: IgnorePointer(child: _TPDiceArt('wheel_center')),
+            ),
+            const Positioned(
+              left: 78,
+              top: 616,
+              width: 219,
+              height: 73,
+              child: _TPDiceOrangeButton(label: 'Spin'),
+            ),
+          ],
+          const Positioned(
             left: 0,
             right: 0,
             bottom: 0,
@@ -214,7 +283,7 @@ class TPDiceWheelBackdrop extends StatelessWidget {
               fit: BoxFit.cover,
             ),
           ),
-          Positioned(
+          const Positioned(
             left: 7,
             right: 7,
             bottom: 7,
@@ -225,6 +294,28 @@ class TPDiceWheelBackdrop extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A static wheel preview behind the first collection celebration.
+class TPDiceFirstWheelCelebration extends StatelessWidget {
+  const TPDiceFirstWheelCelebration({
+    super.key = const ValueKey('tp-dice-first-wheel-celebration'),
+    required this.wheel,
+  });
+
+  final Widget wheel;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        TPDiceWheelBackdrop(previewWheel: wheel),
+        const ColoredBox(color: Color(0xB3000000)),
+        const _TPDiceWheelReveal(),
+      ],
+    ),
+  );
 }
 
 class _TPDiceWheelFace extends StatelessWidget {
@@ -389,12 +480,33 @@ class _TPDiceWheelTabs extends StatelessWidget {
 
 /// 幸运转盘公布横幅与飞入的纸钞。
 class _TPDiceWheelReveal extends StatelessWidget {
-  const _TPDiceWheelReveal({required this.onPressed});
+  const _TPDiceWheelReveal({this.onPressed});
 
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
+    const banner = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFFFF5B08), Color(0xFFFFAD1C), Color(0xFFFF6012)],
+        ),
+        border: Border.symmetric(
+          horizontal: BorderSide(color: Color(0xD9FFE7AA), width: 1.5),
+        ),
+      ),
+      child: CustomPaint(
+        painter: _TPDiceBannerDots(),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _TPDiceOutlinedText(text: 'FINALLY!', size: 38),
+            _TPDiceOutlinedText(text: 'BONUS CASH WHEEL!', size: 31),
+          ],
+        ),
+      ),
+    );
+    final onPressed = this.onPressed;
     return TPDialogStage(
       children: [
         const Positioned(
@@ -477,40 +589,13 @@ class _TPDiceWheelReveal extends StatelessWidget {
             delay: const Duration(milliseconds: 60),
             child: Transform.rotate(
               angle: -.1665,
-              child: _TPDiceTap(
-                label: 'Finally! Bonus Cash Wheel!',
-                onPressed: onPressed,
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        Color(0xFFFF5B08),
-                        Color(0xFFFFAD1C),
-                        Color(0xFFFF6012),
-                      ],
+              child: onPressed == null
+                  ? banner
+                  : _TPDiceTap(
+                      label: 'Finally! Bonus Cash Wheel!',
+                      onPressed: onPressed,
+                      child: banner,
                     ),
-                    border: Border.symmetric(
-                      horizontal: BorderSide(
-                        color: Color(0xD9FFE7AA),
-                        width: 1.5,
-                      ),
-                    ),
-                  ),
-                  child: const CustomPaint(
-                    painter: _TPDiceBannerDots(),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        _TPDiceOutlinedText(text: 'FINALLY!', size: 38),
-                        _TPDiceOutlinedText(
-                          text: 'BONUS CASH WHEEL!',
-                          size: 31,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
             ),
           ),
         ),
@@ -543,10 +628,19 @@ class _TPDiceBannerDots extends CustomPainter {
 
 /// 每日签到七天奖励与确认按钮。
 class _TPDiceCheckIn extends StatelessWidget {
-  const _TPDiceCheckIn({required this.onContinue, required this.onClose});
+  const _TPDiceCheckIn({
+    required this.onContinue,
+    required this.onClose,
+    required this.isDailyCheckIn,
+    required this.currentDay,
+    required this.completedDays,
+  });
 
   final VoidCallback onContinue;
   final VoidCallback onClose;
+  final bool isDailyCheckIn;
+  final int currentDay;
+  final int completedDays;
 
   @override
   Widget build(BuildContext context) {
@@ -580,10 +674,17 @@ class _TPDiceCheckIn extends StatelessWidget {
                         child: TPDialogMotion(
                           effect: TPDialogEffect.rise,
                           delay: Duration(milliseconds: 20 * day),
-                          child: _TPDiceDay(day: day + 1),
+                          child: _TPDiceDay(
+                            day: day + 1,
+                            completed: day + 1 <= completedDays,
+                            current:
+                                isDailyCheckIn &&
+                                day + 1 == currentDay &&
+                                currentDay > completedDays,
+                          ),
                         ),
                       ),
-                    const Positioned(
+                    Positioned(
                       left: 165,
                       top: 227,
                       width: 143,
@@ -591,7 +692,14 @@ class _TPDiceCheckIn extends StatelessWidget {
                       child: TPDialogMotion(
                         effect: TPDialogEffect.rise,
                         delay: Duration(milliseconds: 120),
-                        child: _TPDiceDay(day: 7),
+                        child: _TPDiceDay(
+                          day: 7,
+                          completed: completedDays == 7,
+                          current:
+                              isDailyCheckIn &&
+                              currentDay == 7 &&
+                              completedDays < 7,
+                        ),
                       ),
                     ),
                     Positioned(
@@ -599,7 +707,12 @@ class _TPDiceCheckIn extends StatelessWidget {
                       top: 354,
                       width: 199,
                       height: 55,
-                      child: _TPDiceCheckInAction(onPressed: onContinue),
+                      child: _TPDiceCheckInAction(
+                        label: isDailyCheckIn && completedDays < currentDay
+                            ? 'Claim'
+                            : 'Continue',
+                        onPressed: onContinue,
+                      ),
                     ),
                   ],
                 ),
@@ -692,13 +805,18 @@ class _TPDiceCheckInHeader extends StatelessWidget {
 }
 
 class _TPDiceDay extends StatelessWidget {
-  const _TPDiceDay({required this.day});
+  const _TPDiceDay({
+    required this.day,
+    this.completed = false,
+    this.current = false,
+  });
 
   final int day;
+  final bool completed;
+  final bool current;
 
   @override
   Widget build(BuildContext context) {
-    final completed = day == 1;
     final prize = day == 7;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -710,6 +828,7 @@ class _TPDiceDay extends StatelessWidget {
               : const [Color(0xFFF8F9FB), Color(0xFFFCFCFD)],
         ),
         borderRadius: BorderRadius.circular(11),
+        border: current ? Border.all(color: const Color(0xFF67C62B)) : null,
       ),
       child: Stack(
         children: [
@@ -781,17 +900,18 @@ class _TPDiceDay extends StatelessWidget {
 }
 
 class _TPDiceCheckInAction extends StatelessWidget {
-  const _TPDiceCheckInAction({required this.onPressed});
+  const _TPDiceCheckInAction({required this.label, required this.onPressed});
 
+  final String label;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     return _TPDiceTap(
-      label: 'Continue',
+      label: label,
       onPressed: onPressed,
-      child: const DecoratedBox(
-        decoration: BoxDecoration(
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
           gradient: LinearGradient(
             colors: [Color(0xFFFF9108), Color(0xFFFF4067)],
           ),
@@ -802,7 +922,7 @@ class _TPDiceCheckInAction extends StatelessWidget {
         ),
         child: Center(
           child: TPText(
-            text: 'Continue',
+            text: label,
             size: 22,
             color: Colors.white,
             weight: FontWeight.w800,
@@ -898,14 +1018,66 @@ class _TPDiceCheckInGuide extends StatelessWidget {
 }
 
 /// 幸运奖励到账前展示进度、金额和确认入口。
-class _TPDiceFortuneReward extends StatelessWidget {
-  const _TPDiceFortuneReward({required this.onPressed, required this.onClose});
+class TPDiceTileReward extends StatelessWidget {
+  const TPDiceTileReward({
+    super.key,
+    this.reward,
+    required this.onPressed,
+    required this.onClose,
+  });
 
+  final ({TPHomeStage stage, double prize})? reward;
   final VoidCallback onPressed;
   final VoidCallback onClose;
 
+  String _appleCount(double value) =>
+      value.toStringAsFixed(value % 1 == 0 ? 0 : 2);
+
   @override
   Widget build(BuildContext context) {
+    final current = reward;
+    final stage = current?.stage;
+    final appleAsset = stage == null ? null : TPHomeProgress.appleAsset(stage);
+    final local = TPLocalProvider.instance;
+    final goal = switch (stage) {
+      TPHomeStage.redApple => TPHomeProgress.redAppleGoal.toDouble(),
+      TPHomeStage.goldApple => TPHomeProgress.goldAppleGoal.toDouble(),
+      _ => TPPaymentConfig.firstWithdrawalAmount,
+    };
+    final collected = appleAsset == null
+        ? local.tp_dolas_number
+        : local.tp_pig_level_index;
+    final remaining = math.max(0.0, goal - collected);
+    final wallet = current == null
+        ? r'$55.55'
+        : appleAsset == null
+        ? TPPaymentConfig.money(collected)
+        : '${_appleCount(collected)} / ${_appleCount(goal)}';
+    final progressText = current == null
+        ? r'Only $2.35 to Cash Out!'
+        : appleAsset == null
+        ? 'Only ${TPPaymentConfig.money(remaining)} to Cash Out!'
+        : 'Only ${_appleCount(remaining)} ${stage == TPHomeStage.goldApple ? 'gold' : 'red'} apples to go!';
+    final prizeText = current == null
+        ? null
+        : TPHomeProgress.rewardLabel(current.stage, current.prize);
+    final (accent, border, panelColors) = switch (stage) {
+      TPHomeStage.redApple => (
+        const Color(0xFFB92230),
+        const Color(0xFF9B243A),
+        const [Color(0xFFFF8778), Color(0xFFCB2945)],
+      ),
+      TPHomeStage.goldApple => (
+        const Color(0xFF97701A),
+        const Color(0xFFC87514),
+        const [Color(0xFFFFDA69), Color(0xFFDB8D20)],
+      ),
+      _ => (
+        const Color(0xFF00B058),
+        const Color(0xFF2142D0),
+        const [Color(0xFF3998FF), Color(0xFF0078E9)],
+      ),
+    };
     return TPDialogStage(
       children: [
         const Positioned(
@@ -927,77 +1099,97 @@ class _TPDiceFortuneReward extends StatelessWidget {
                 color: Colors.white,
                 child: Stack(
                   children: [
-                    const Positioned(
+                    Positioned(
                       left: 0,
                       top: 0,
                       width: 324,
                       height: 283,
-                      child: _TPDiceArt('paypal_card'),
+                      child: appleAsset == null
+                          ? const _TPDiceArt('paypal_card')
+                          : DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: panelColors,
+                                ),
+                                borderRadius: const BorderRadius.vertical(
+                                  bottom: Radius.elliptical(162, 25),
+                                ),
+                              ),
+                            ),
                     ),
-                    const Positioned(
-                      left: 0,
-                      top: 0,
-                      width: 324,
-                      height: 176,
-                      child: _TPDiceArt('paypal_pattern'),
-                    ),
-                    const Positioned(
+                    if (appleAsset == null)
+                      const Positioned(
+                        left: 0,
+                        top: 0,
+                        width: 324,
+                        height: 176,
+                        child: _TPDiceArt('paypal_pattern'),
+                      ),
+                    Positioned(
                       left: 78,
                       top: 60,
                       width: 175,
                       height: 173,
                       child: TPDialogMotion(
-                        delay: Duration(milliseconds: 100),
+                        delay: const Duration(milliseconds: 100),
                         effect: TPDialogEffect.celebration,
-                        child: _TPDiceArt('reward_bills'),
+                        child: appleAsset == null
+                            ? const _TPDiceArt('reward_bills')
+                            : _TPDiceImage(appleAsset),
                       ),
                     ),
-                    const Positioned(
+                    Positioned(
                       left: 10,
                       right: 10,
                       top: 225,
                       height: 53,
                       child: Center(
                         child: _TPDiceOutlinedText(
-                          text: r'$226.02',
+                          text: prizeText ?? r'$226.02',
                           size: 40,
                           color: Colors.white,
-                          outline: Color(0xFF2142D0),
+                          outline: border,
                           italic: false,
                         ),
                       ),
                     ),
-                    const Positioned(
+                    Positioned(
                       left: 20,
+                      width: 106,
                       top: 309,
                       child: TPText(
-                        text: r'$55.55',
+                        text: wallet,
                         size: 24,
-                        color: Color(0xFF00B058),
+                        color: accent,
                         weight: FontWeight.w700,
+                        align: TextAlign.left,
                       ),
                     ),
-                    const Positioned(
+                    Positioned(
                       left: 129,
                       right: 15,
                       top: 319,
                       height: 23,
                       child: TPText(
-                        text: r'Only $2.35 to Cash Out!',
+                        text: progressText,
                         size: 15,
-                        color: Color(0xFF0E1C40),
+                        color: const Color(0xFF0E1C40),
                         weight: FontWeight.w400,
                       ),
                     ),
-                    const Positioned(
+                    Positioned(
                       left: 20,
                       right: 23,
                       top: 344,
                       height: 12,
                       child: _TPDiceProgress(
-                        value: 123 / 281,
-                        background: Color(0xFFDEE3EE),
-                        fill: Color(0xFF3998FF),
+                        value: current == null
+                            ? 123 / 281
+                            : (collected / goal).clamp(0.0, 1.0),
+                        background: const Color(0xFFDEE3EE),
+                        fill: panelColors.first,
                       ),
                     ),
                     Positioned(
@@ -1055,20 +1247,20 @@ class _TPDiceFortuneReward extends StatelessWidget {
                     ),
                   ),
                 ),
-                const Positioned(
+                Positioned(
                   right: 0,
                   top: 1,
                   width: 93,
                   height: 29,
                   child: IgnorePointer(
                     child: DecoratedBox(
-                      decoration: BoxDecoration(
+                      decoration: const BoxDecoration(
                         color: Color(0xFFFA730A),
                         borderRadius: BorderRadius.all(Radius.circular(17)),
                       ),
                       child: Center(
                         child: TPText(
-                          text: r'$10.06',
+                          text: prizeText ?? r'$10.06',
                           size: 16,
                           color: Color(0xFFEEFF00),
                           weight: FontWeight.w800,
@@ -1232,12 +1424,15 @@ class _TPDiceWallet extends StatelessWidget {
             ),
             const Positioned(
               left: 62,
+              right: 137,
               top: 18,
-              child: TPText(
-                text: r'$999.75',
-                size: 28,
-                color: Colors.white,
-                weight: FontWeight.w700,
+              child: TPDollarBalance(
+                style: TextStyle(
+                  fontSize: 28,
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  height: 1.15,
+                ),
               ),
             ),
             Positioned(

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../TPDialog/TPDialogs.dart';
 import '../TPTool/TPFonts.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPResponsive.dart';
@@ -25,12 +27,14 @@ class TPMainTabPage extends StatefulWidget {
     super.key,
     required this.homeBuilder,
     this.requestedTab,
+    this.enableExitRetention = true,
     this.pageBuilders = const {},
     this.pageBackdrops = const {},
   });
 
   final TPTabPageBuilder homeBuilder;
   final TPTab? requestedTab;
+  final bool enableExitRetention;
   final Map<TPTab, TPTabPageBuilder> pageBuilders;
   final Map<TPTab, Widget> pageBackdrops;
 
@@ -54,6 +58,7 @@ class _TPMainTabPageState extends State<TPMainTabPage>
   late final Animation<double> _selectionMotion;
   late final Set<TPTab> _visitedTabs;
   late TPTab _selected;
+  bool _showingExitRetention = false;
 
   @override
   void initState() {
@@ -123,6 +128,27 @@ class _TPMainTabPageState extends State<TPMainTabPage>
     }
   }
 
+  Future<void> _confirmExit() async {
+    if (_showingExitRetention || ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    _showingExitRetention = true;
+    try {
+      final action = await TPDialogs.showExitRetention(context);
+      if (!mounted) return;
+      switch (action) {
+        case TPExitRetentionAction.exit:
+          await SystemNavigator.pop();
+        case TPExitRetentionAction.keepPlaying:
+          _selectTab(TPTab.quiz);
+        case null:
+          break;
+      }
+    } finally {
+      _showingExitRetention = false;
+    }
+  }
+
   @override
   void dispose() {
     _selectionController.dispose();
@@ -134,7 +160,9 @@ class _TPMainTabPageState extends State<TPMainTabPage>
     final isPortrait =
         MediaQuery.orientationOf(context) == Orientation.portrait;
     final backdrop = widget.pageBackdrops[_selected];
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    final interceptExit =
+        widget.enableExitRetention && ModalRoute.of(context)?.isFirst == true;
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
       value: _systemOverlay,
       child: Stack(
         fit: StackFit.expand,
@@ -176,6 +204,13 @@ class _TPMainTabPageState extends State<TPMainTabPage>
           ),
         ],
       ),
+    );
+    return PopScope<Object?>(
+      canPop: !interceptExit,
+      onPopInvokedWithResult: (didPop, _) {
+        if (interceptExit && !didPop) unawaited(_confirmExit());
+      },
+      child: page,
     );
   }
 

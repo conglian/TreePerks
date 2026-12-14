@@ -1,7 +1,15 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPFonts.dart';
+import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPLocalProvider.dart';
+import '../TPTool/TPPaymentConfig.dart';
+import '../TPTool/TPRankData.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
 import 'TPDialogWidgets.dart';
@@ -39,12 +47,16 @@ class TPQuizDialog extends StatelessWidget {
     required this.onClose,
     this.onNext,
     this.onClaim,
+    this.rewardAmount = 0,
+    this.rewardStage,
   });
 
   final TPQuizDialogKind kind;
   final VoidCallback onClose;
   final ValueChanged<TPQuizDialogKind>? onNext;
   final VoidCallback? onClaim;
+  final double rewardAmount;
+  final TPHomeStage? rewardStage;
 
   VoidCallback _next(TPQuizDialogKind next) {
     final callback = onNext;
@@ -57,6 +69,17 @@ class TPQuizDialog extends StatelessWidget {
       key: ValueKey(kind),
       children: switch (kind) {
         TPQuizDialogKind.rewards => [
+          if (rewardStage case final stage?)
+            Positioned(
+              left: 18,
+              top: 48,
+              width: 339,
+              height: 144,
+              child: _TPQuizRewardBulletins(
+                key: const ValueKey('tp-quiz-reward-bulletin'),
+                stage: stage,
+              ),
+            ),
           Positioned(
             left: 19,
             top: 202,
@@ -66,6 +89,8 @@ class TPQuizDialog extends StatelessWidget {
               effect: TPDialogEffect.celebration,
               child: _TPQuizRewards(
                 onClaim: onClaim ?? _next(TPQuizDialogKind.continueQuiz),
+                amount: rewardAmount,
+                stage: rewardStage,
               ),
             ),
           ),
@@ -280,10 +305,11 @@ class _TPQuizDialogAnswerPanel extends StatelessWidget {
           top: 282,
           width: 289,
           height: 50,
-          child: _TPQuizDialogAnswer(
+          child: TPQuizAnswerResult(
             letter: 'A',
             answer: 'Jupiter',
             correct: true,
+            animateBadge: true,
           ),
         ),
         Positioned(
@@ -291,10 +317,11 @@ class _TPQuizDialogAnswerPanel extends StatelessWidget {
           top: 342,
           width: 289,
           height: 50,
-          child: _TPQuizDialogAnswer(
+          child: TPQuizAnswerResult(
             letter: 'B',
             answer: 'Mars',
             correct: false,
+            animateBadge: true,
           ),
         ),
       ],
@@ -302,21 +329,47 @@ class _TPQuizDialogAnswerPanel extends StatelessWidget {
   }
 }
 
-class _TPQuizDialogAnswer extends StatelessWidget {
-  const _TPQuizDialogAnswer({
+class TPQuizAnswerResult extends StatelessWidget {
+  const TPQuizAnswerResult({
+    super.key,
     required this.letter,
     required this.answer,
     required this.correct,
+    this.selected,
+    this.animateBadge = false,
   });
 
   final String letter;
   final String answer;
   final bool correct;
+  final bool? selected;
+  final bool animateBadge;
 
   @override
   Widget build(BuildContext context) {
+    final badge = Stack(
+      fit: StackFit.expand,
+      children: [
+        TPImg(
+          name:
+              '$_tpQuizDialogArt/tp_quiz_dialog_answer_${correct ? 'correct' : 'incorrect'}.png',
+        ),
+        if (!correct)
+          const Positioned(
+            left: 8,
+            top: 8,
+            width: 18.58,
+            height: 18.38,
+            child: TPImg(
+              name: '$_tpQuizDialogArt/tp_quiz_dialog_answer_cross.png',
+            ),
+          ),
+      ],
+    );
     return Semantics(
       label: '$letter, $answer, ${correct ? 'Correct' : 'Incorrect'}',
+      selected: selected,
+      liveRegion: selected == true,
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -371,27 +424,183 @@ class _TPQuizDialogAnswer extends StatelessWidget {
               top: correct ? 7 : 8,
               width: 34,
               height: 34,
-              child: TPDialogMotion(
+              child: KeyedSubtree(
                 key: ValueKey('tp-quiz-answer-badge-${letter.toLowerCase()}'),
-                effect: TPDialogEffect.pop,
-                delay: Duration(milliseconds: correct ? 540 : 720),
-                child: Stack(
-                  fit: StackFit.expand,
+                child: animateBadge
+                    ? TPDialogMotion(
+                        effect: TPDialogEffect.pop,
+                        delay: Duration(milliseconds: correct ? 540 : 720),
+                        child: badge,
+                      )
+                    : badge,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TPQuizRewardBulletins extends StatefulWidget {
+  const _TPQuizRewardBulletins({super.key, required this.stage});
+
+  final TPHomeStage stage;
+
+  @override
+  State<_TPQuizRewardBulletins> createState() => _TPQuizRewardBulletinsState();
+}
+
+class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins> {
+  static const _visibleRows = 3;
+  static const _rotationDelay = Duration(seconds: 4);
+  static const _cashMessages = [
+    r'Just started and already earned **$32.65** from watching ads!',
+    'A few videos in, and my balance is already growing.',
+    r'Only been playing for a few minutes, and I’m already at **$ 18.35**.',
+    'First day, first rewards — this feels good.',
+    'A couple of ads later, I’ve got money in my balance.',
+  ];
+  static const _redMessages = [
+    r'Almost there! I’m only **$0.51** away from cashing out.',
+    'Almost ready to cash out. A few more ads to go!',
+    'So close to hitting the withdrawal goal.',
+    r'**$3.69** earned — just a few videos left.',
+    r'Nearly at **$100.** Can’t wait to withdraw!',
+  ];
+  static const _goldMessages = [
+    r'Payout received! **$100** was sent to my account.',
+    r'Just withdrew **$100** successfully.',
+    'My cashout went through — reward received!',
+    r'**$200** paid out today, straight to my account.',
+    'Withdrawal complete. My rewards are in.',
+    'Got my payout after watching videos!',
+    r'**$200** received — cashout successfully.',
+    r'Successfully withdrew **$100** to PayPal.',
+    'Payout confirmed. Time to keep earning.',
+  ];
+
+  late final _samples = _shuffledSamples();
+  Timer? _rotation;
+  int _first = 0;
+
+  List<({String message, String avatar})> _shuffledSamples() {
+    final messages = [
+      ...switch (widget.stage) {
+        TPHomeStage.cash => _cashMessages,
+        TPHomeStage.redApple || TPHomeStage.withdrawal => _redMessages,
+        TPHomeStage.goldApple => _goldMessages,
+      },
+    ]..shuffle();
+    final avatars = List.generate(TPUserData.avatarCount, (index) => index + 1)
+      ..shuffle();
+    return [
+      for (final (index, message) in messages.indexed)
+        (
+          message: message,
+          avatar:
+              'assets/image/rank_avatars/'
+              'tp_rank_avatar_${avatars[index].toString().padLeft(2, '0')}.png',
+        ),
+    ];
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _rotation?.cancel();
+    if (TickerMode.valuesOf(context).enabled &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _rotation = Timer.periodic(_rotationDelay, (_) {
+        setState(() => _first = (_first + 1) % _samples.length);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _rotation?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(
+          height: 20,
+          child: TPText(
+            text: 'Sample player activity',
+            size: 13,
+            color: Color(0xFFFFF3D7),
+            weight: FontWeight.w600,
+          ),
+        ),
+        for (var row = 0; row < _visibleRows; row++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: SizedBox(
+              key: ValueKey('tp-quiz-reward-bulletin-$row'),
+              height: 37,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                transitionBuilder: (child, animation) => SlideTransition(
+                  position: Tween(
+                    begin: const Offset(0, .12),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: FadeTransition(opacity: animation, child: child),
+                ),
+                child: _TPQuizRewardBulletin(
+                  key: ValueKey((_first + row) % _samples.length),
+                  sample: _samples[(_first + row) % _samples.length],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _TPQuizRewardBulletin extends StatelessWidget {
+  const _TPQuizRewardBulletin({super.key, required this.sample});
+
+  final ({String message, String avatar}) sample;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFFFCF4C0),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        child: Row(
+          children: [
+            ClipOval(
+              child: TPImg(name: sample.avatar, size: 27, fit: BoxFit.cover),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TPFitText(
+                align: TextAlign.start,
+                maxLines: 2,
+                span: TextSpan(
+                  style: _tpQuizTextStyle(12, const Color(0xFF23310F)),
                   children: [
-                    TPImg(
-                      name:
-                          '$_tpQuizDialogArt/tp_quiz_dialog_answer_${correct ? 'correct' : 'incorrect'}.png',
-                    ),
-                    if (!correct)
-                      const Positioned(
-                        left: 8,
-                        top: 8,
-                        width: 18.58,
-                        height: 18.38,
-                        child: TPImg(
-                          name:
-                              '$_tpQuizDialogArt/tp_quiz_dialog_answer_cross.png',
-                        ),
+                    for (final (index, part)
+                        in sample.message.split('**').indexed)
+                      TextSpan(
+                        text: part,
+                        style: index.isOdd
+                            ? const TextStyle(
+                                color: Color(0xFF237A2A),
+                                fontWeight: FontWeight.w900,
+                              )
+                            : null,
                       ),
                   ],
                 ),
@@ -405,15 +614,61 @@ class _TPQuizDialogAnswer extends StatelessWidget {
 }
 
 class _TPQuizRewards extends StatelessWidget {
-  const _TPQuizRewards({required this.onClaim});
+  const _TPQuizRewards({
+    required this.onClaim,
+    required this.amount,
+    required this.stage,
+  });
 
   final VoidCallback onClaim;
+  final double amount;
+  final TPHomeStage? stage;
 
   static const _green = Color(0xFF1BAD14);
   static const _brown = Color(0xFF5A1700);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => TPDollarBalance.builder(
+    builder: (context, balance) => _buildRewards(balance),
+  );
+
+  Widget _buildRewards(double balance) {
+    final local = TPLocalProvider.instance;
+    final stage = this.stage;
+    final appleAsset = stage == null ? null : TPHomeProgress.appleAsset(stage);
+    final withdrawal = stage == TPHomeStage.withdrawal;
+    final target = switch (stage) {
+      TPHomeStage.redApple => TPHomeProgress.redAppleGoal.toDouble(),
+      TPHomeStage.goldApple => TPHomeProgress.goldAppleGoal.toDouble(),
+      _ => TPPaymentConfig.firstWithdrawalAmount,
+    };
+    final collected = appleAsset == null ? balance : local.tp_pig_level_index;
+    final outstanding = math.max(0.0, target - collected);
+    final remaining = appleAsset == null
+        ? TPPaymentConfig.money(outstanding)
+        : _appleCount(outstanding);
+    final received = appleAsset == null
+        ? TPPaymentConfig.money(collected)
+        : _appleCount(collected);
+    final goal = appleAsset == null
+        ? TPPaymentConfig.money(target, decimals: 0)
+        : _appleCount(target);
+    final apples = stage == TPHomeStage.goldApple
+        ? 'Golden apples'
+        : 'Red apples';
+    final progressLabel = appleAsset == null
+        ? 'Current Withdrawal Progress'
+        : 'Apple Collection Progress';
+    final hasReward = stage == null || amount > 0;
+    final claimLabel = !hasReward
+        ? 'Continue'
+        : appleAsset == null
+        ? 'Tap & Get Cash ${TPPaymentConfig.money(amount)}'
+        : 'Collect ${apples.toLowerCase()}';
+    final payoutLogo =
+        TPPaymentConfig.paymentIndex(local.tp_account_seled_index) == 0
+        ? 'tp_cash_paypal_idle'
+        : 'tp_cash_cashapp_idle';
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -425,104 +680,151 @@ class _TPQuizRewards extends StatelessWidget {
           height: 31,
           child: _TPQuizHeading(text: 'Quiz Rewards', size: 22, color: _brown),
         ),
-        const Positioned(
+        Positioned(
           left: 20,
           right: 20,
           top: 103,
-          child: TPText(
-            text: r'$ 849.99',
-            size: 48,
-            color: _green,
-            weight: FontWeight.w900,
-          ),
-        ),
-        Positioned(
-          left: 19,
-          right: 19,
-          top: 164,
-          height: 30,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text.rich(
-                  const TextSpan(
-                    text: 'Just ',
+          height: stage == null ? null : 57,
+          child: hasReward && appleAsset != null
+              ? FittedBox(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      TextSpan(
-                        text: r'$Xx',
-                        style: TextStyle(color: _green),
+                      TPImg(name: appleAsset, size: 52, fit: BoxFit.contain),
+                      const SizedBox(width: 6),
+                      TPText(
+                        text: '+${_appleCount(amount)}',
+                        size: 48,
+                        color: _green,
+                        weight: FontWeight.w900,
                       ),
-                      TextSpan(text: ' Away From '),
                     ],
                   ),
-                  style: _tpQuizTextStyle(15, const Color(0xFF16090A)),
+                )
+              : TPText(
+                  text: hasReward
+                      ? TPPaymentConfig.money(amount)
+                      : 'Correct answer!',
+                  size: hasReward ? 48 : 35,
+                  color: _green,
+                  weight: FontWeight.w900,
                 ),
-                const TPImg(
-                  name: 'assets/image/cash/tp_cash_paypal_idle.png',
-                  width: 63,
-                  height: 17,
-                  fit: BoxFit.contain,
-                ),
-                const TPText(
-                  text: ' Withdrawal!',
-                  size: 15,
-                  color: Color(0xFF16090A),
-                  weight: FontWeight.normal,
-                ),
-              ],
-            ),
-          ),
         ),
-        Positioned(
-          left: 28,
-          right: 25,
-          top: 198,
-          height: 64,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFF3D7),
-              border: Border.all(color: const Color(0xFFE9C37E)),
-              borderRadius: BorderRadius.circular(9),
+        if (withdrawal || appleAsset != null)
+          Positioned(
+            left: 19,
+            right: 19,
+            top: 164,
+            height: 30,
+            child: TPText(
+              text: withdrawal ? 'Withdrawal in progress' : apples,
+              size: 15,
+              color: const Color(0xFF16090A),
+              weight: FontWeight.w600,
             ),
-            child: const Row(
-              children: [
-                Expanded(child: _TPQuizBonusColumn(label: 'Earned Bonus')),
-                SizedBox(
-                  width: 1,
-                  height: 40,
-                  child: ColoredBox(color: Color(0xFFD99E44)),
-                ),
-                Expanded(child: _TPQuizBonusColumn(label: 'Pending Bonus')),
-              ],
-            ),
-          ),
-        ),
-        Positioned(
-          left: 26,
-          right: 26,
-          top: 273,
-          height: 29,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                const ColoredBox(color: Color(0xFFD2C9AE)),
-                const _TPQuizRewardsProgressFill(),
-                const Center(
-                  child: TPText(
-                    text: r'Current Withdrawal Progress: $Xx / $Xx',
-                    size: 12,
-                    color: Colors.white,
+          )
+        else
+          Positioned(
+            left: 19,
+            right: 19,
+            top: 164,
+            height: 30,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text.rich(
+                    TextSpan(
+                      text: 'Just ',
+                      children: [
+                        TextSpan(
+                          text: remaining,
+                          style: const TextStyle(color: _green),
+                        ),
+                        const TextSpan(text: ' Away From '),
+                      ],
+                    ),
+                    style: _tpQuizTextStyle(15, const Color(0xFF16090A)),
+                  ),
+                  TPImg(
+                    name: 'assets/image/cash/$payoutLogo.png',
+                    width: 63,
+                    height: 17,
+                    fit: BoxFit.contain,
+                  ),
+                  const TPText(
+                    text: ' Withdrawal!',
+                    size: 15,
+                    color: Color(0xFF16090A),
                     weight: FontWeight.normal,
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
+        if (!withdrawal) ...[
+          Positioned(
+            left: 28,
+            right: 25,
+            top: 198,
+            height: 64,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF3D7),
+                border: Border.all(color: const Color(0xFFE9C37E)),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _TPQuizBonusColumn(
+                      label: appleAsset == null ? 'Earned Bonus' : 'Collected',
+                      amount: received,
+                    ),
+                  ),
+                  const SizedBox(
+                    width: 1,
+                    height: 40,
+                    child: ColoredBox(color: Color(0xFFD99E44)),
+                  ),
+                  Expanded(
+                    child: _TPQuizBonusColumn(
+                      label: appleAsset == null ? 'Pending Bonus' : 'Remaining',
+                      amount: remaining,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            left: 26,
+            right: 26,
+            top: 273,
+            height: 29,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(24),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const ColoredBox(color: Color(0xFFD2C9AE)),
+                  _TPQuizRewardsProgressFill(
+                    target: (collected / target).clamp(0, 1),
+                  ),
+                  Center(
+                    child: TPText(
+                      text: '$progressLabel: $received / $goal',
+                      size: 12,
+                      color: Colors.white,
+                      weight: FontWeight.normal,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         Positioned(
           left: 26,
           right: 23,
@@ -552,9 +854,9 @@ class _TPQuizRewards extends StatelessWidget {
                   key: const ValueKey('tp-quiz-dialog-claim'),
                   borderRadius: BorderRadius.circular(34),
                   onTap: onClaim,
-                  child: const Center(
+                  child: Center(
                     child: TPText(
-                      text: r'Tap & Get Cash $Xx',
+                      text: claimLabel,
                       size: 22,
                       color: _brown,
                       weight: FontWeight.w900,
@@ -568,13 +870,16 @@ class _TPQuizRewards extends StatelessWidget {
       ],
     );
   }
+
+  String _appleCount(double value) =>
+      value.toStringAsFixed(value % 1 == 0 ? 0 : 2);
 }
 
 /// 先展示卡片，随后填充画板既有的进度。
 class _TPQuizRewardsProgressFill extends StatelessWidget {
-  const _TPQuizRewardsProgressFill();
+  const _TPQuizRewardsProgressFill({required this.target});
 
-  static const _target = .74;
+  final double target;
 
   @override
   Widget build(BuildContext context) {
@@ -595,22 +900,23 @@ class _TPQuizRewardsProgressFill extends StatelessWidget {
     return Align(
       alignment: Alignment.centerLeft,
       child: MediaQuery.disableAnimationsOf(context)
-          ? fill(_target, paint)
+          ? fill(target, paint)
           : TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: _target),
+              tween: Tween(begin: 0, end: 1),
               duration: const Duration(milliseconds: 1050),
               curve: const Interval(350 / 1050, 1, curve: Curves.easeOutCubic),
               child: paint,
-              builder: (context, value, child) => fill(value, child),
+              builder: (context, value, child) => fill(value * target, child),
             ),
     );
   }
 }
 
 class _TPQuizBonusColumn extends StatelessWidget {
-  const _TPQuizBonusColumn({required this.label});
+  const _TPQuizBonusColumn({required this.label, required this.amount});
 
   final String label;
+  final String amount;
 
   @override
   Widget build(BuildContext context) {
@@ -624,8 +930,8 @@ class _TPQuizBonusColumn extends StatelessWidget {
           weight: FontWeight.normal,
         ),
         const SizedBox(height: 3),
-        const TPText(
-          text: r'$Xx.Xx',
+        TPText(
+          text: amount,
           size: 15,
           color: _TPQuizRewards._green,
           weight: FontWeight.bold,

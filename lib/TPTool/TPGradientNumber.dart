@@ -13,6 +13,7 @@ class TPGradientNumberRoller extends StatefulWidget {
   final int decimalPlaces; // 小数位数，默认2位
   final num currentValue; // 初始值
   final bool showDolas; // 初始值
+  final Widget Function(BuildContext, num)? valueBuilder;
 
   const TPGradientNumberRoller({
     super.key,
@@ -25,6 +26,7 @@ class TPGradientNumberRoller extends StatefulWidget {
     this.decimalPlaces = 2,
     this.currentValue = 0,
     this.showDolas = true,
+    this.valueBuilder,
   });
 
   @override
@@ -33,51 +35,46 @@ class TPGradientNumberRoller extends StatefulWidget {
 
 class _TPGradientNumberRollerState extends State<TPGradientNumberRoller>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
-  num _currentValue = 0;
-  num _previousValue = 0;
+  late final AnimationController _controller = AnimationController(vsync: this)
+    ..addListener(() {
+      setState(() {
+        final progress = Curves.easeOut.transform(_controller.value);
+        _currentValue = _startValue + (widget.value - _startValue) * progress;
+      });
+    });
+  late num _currentValue = widget.currentValue;
+  late num _startValue = _currentValue;
+  bool? _reducedMotion;
 
   @override
-  void initState() {
-    super.initState();
-
-    _controller = AnimationController(
-      vsync: this,
-      duration: Duration(milliseconds: widget.duration),
-    );
-
-    _animation =
-        Tween<double>(begin: 0, end: 1).animate(
-          CurvedAnimation(parent: _controller, curve: Curves.easeOut),
-        )..addListener(() {
-          setState(() {
-            // 计算当前值（支持小数平滑过渡）
-            final difference = widget.value - _previousValue;
-            _currentValue = _previousValue + difference * _animation.value;
-          });
-        });
-
-    // 初始值设置
-    _previousValue = widget.currentValue;
-    _currentValue = 0;
-
-    // 开始动画
-    _startAnimation();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if (reducedMotion == _reducedMotion) return;
+    _reducedMotion = reducedMotion;
+    _animateToTarget();
   }
 
   @override
   void didUpdateWidget(TPGradientNumberRoller oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value) {
-      _previousValue = oldWidget.value;
-      _startAnimation();
+    if (widget.value != oldWidget.value ||
+        (widget.duration != oldWidget.duration && _controller.isAnimating)) {
+      _animateToTarget();
     }
   }
 
-  void _startAnimation() {
-    _controller.reset();
-    _controller.forward();
+  void _animateToTarget() {
+    _startValue = _currentValue;
+    if (_reducedMotion == true ||
+        widget.duration <= 0 ||
+        _startValue == widget.value) {
+      _controller.stop();
+      _currentValue = widget.value;
+      return;
+    }
+    _controller.duration = Duration(milliseconds: widget.duration);
+    _controller.forward(from: 0);
   }
 
   @override
@@ -95,6 +92,8 @@ class _TPGradientNumberRollerState extends State<TPGradientNumberRoller>
 
   @override
   Widget build(BuildContext context) {
+    final builder = widget.valueBuilder;
+    if (builder != null) return builder(context, _currentValue);
     final String displayNumber = _formatNumber(_currentValue);
 
     return FittedBox(

@@ -86,11 +86,14 @@ dev_dependencies:
 flutter:
   assets:
     - assets/File/178gp_ad_config.json
+    - assets/File/game_progress.json
+    - assets/File/tp_quiz_bank.enc
     - assets/image/tp_launch_background.png
     - assets/image/launch/
     - assets/image/tp_launch_agree_checked.png
     - assets/image/tp_launch_agree_unchecked.png
     - assets/image/home/
+    - assets/image/rank_avatars/
     - assets/image/tabs/
     - assets/image/dice/
     - assets/image/quiz/
@@ -105,8 +108,9 @@ flutter:
     - assets/image/dialog/reward/
     - assets/image/dialog/cash/
     - 'assets/spine/app tree/skeleton.atlas.txt'
-    - 'assets/spine/app tree/skeleton.skel.bytes'
     - 'assets/spine/app tree/skeleton.png'
+    - 'assets/spine/app tree/home-trees.json'
+    - 'assets/spine/app tree/gold-apple.png'
     - assets/spine/touz/skeleton.atlas.txt
     - assets/spine/touz/skeleton.skel.bytes
     - assets/spine/touz/skeleton.png

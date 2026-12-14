@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "16012674320",
-    "project_id": "gp177-55000",
-    "storage_bucket": "gp177-55000.firebasestorage.app"
+    "project_number": "683612446894",
+    "project_id": "c178-tree",
+    "storage_bucket": "c178-tree.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:16012674320:android:312a4c7ad0f11b694b5195",
+        "mobilesdk_app_id": "1:683612446894:android:05417ae8ecd63f7d5e4d3f",
         "android_client_info": {
           "package_name": "com.treeperks.growthrecord"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyD13MLaH6Ssk7jQD8DHXTVqHPaLOXGumcU"
+          "current_key": "AIzaSyBp7yomZp4EuYQn5ji5EIopELV3JRT9jWs"
         }
       ],
       "services": {

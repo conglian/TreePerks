@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:spine_flutter/spine_flutter.dart' as spine;
 
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPSpineWidget.dart';
@@ -58,11 +59,17 @@ class TPRewardDialog extends StatelessWidget {
     required this.kind,
     required this.onClose,
     this.onNext,
+    this.homeRewardLabel,
+    this.homeRewardApple,
+    this.homeRewardRequiresAd = false,
   });
 
   final TPRewardDialogKind kind;
   final VoidCallback onClose;
   final ValueChanged<TPRewardDialogKind>? onNext;
+  final String? homeRewardLabel;
+  final String? homeRewardApple;
+  final bool homeRewardRequiresAd;
 
   void _advance(TPRewardDialogKind next) {
     final callback = onNext;
@@ -79,13 +86,21 @@ class TPRewardDialog extends StatelessWidget {
       TPRewardDialogKind.rankClaim ||
       TPRewardDialogKind.rankClaimOpened => _TPRankChest(
         opened: kind == TPRewardDialogKind.rankClaimOpened,
+        label: homeRewardLabel ?? r'$12',
+        appleAsset: homeRewardApple,
+        showAd: homeRewardLabel == null || homeRewardRequiresAd,
         onPressed: kind == TPRewardDialogKind.rankClaim
             ? () => _advance(TPRewardDialogKind.rankClaimOpened)
             : onClose,
       ),
-      TPRewardDialogKind.wheelExit => _TPWheelExit(onClose: onClose),
-      TPRewardDialogKind.moneyAward || TPRewardDialogKind.moneyAwardAlternate =>
-        _TPMoneyAward(cashApp: kind == TPRewardDialogKind.moneyAwardAlternate),
+      TPRewardDialogKind.wheelExit => TPExitRetentionDialog(
+        onExit: onClose,
+        onKeepPlaying: onClose,
+      ),
+      TPRewardDialogKind.moneyAward ||
+      TPRewardDialogKind.moneyAwardAlternate => TPEarningsAnimation(
+        cashApp: kind == TPRewardDialogKind.moneyAwardAlternate,
+      ),
       TPRewardDialogKind.blessing => _TPBlessing(onClose: onClose),
       TPRewardDialogKind.premium => _TPPremium(onClose: onClose),
       TPRewardDialogKind.queueAdvance => const _TPQueueAdvance(),
@@ -123,10 +138,19 @@ const _rewardDirectory = 'assets/image/dialog/reward';
 const _homeDirectory = 'assets/image/home';
 
 class _TPRankChest extends StatelessWidget {
-  const _TPRankChest({required this.opened, required this.onPressed});
+  const _TPRankChest({
+    required this.opened,
+    required this.onPressed,
+    required this.label,
+    required this.appleAsset,
+    required this.showAd,
+  });
 
   final bool opened;
   final VoidCallback onPressed;
+  final String label;
+  final String? appleAsset;
+  final bool showAd;
 
   @override
   Widget build(BuildContext context) {
@@ -174,15 +198,23 @@ class _TPRankChest extends StatelessWidget {
           child: TPDialogMotion(
             key: ValueKey('chest-amount-$opened'),
             delay: const Duration(milliseconds: 240),
-            child: const _TPRewardLabel(
-              r'$12',
+            child: _TPRewardLabel(
+              label,
               color: Color(0xFFF9FF2F),
               size: 42,
               weight: FontWeight.w900,
-              shadows: [Shadow(color: Color(0xFF007B12), blurRadius: 5)],
+              shadows: const [Shadow(color: Color(0xFF007B12), blurRadius: 5)],
             ),
           ),
         ),
+        if (appleAsset case final asset?)
+          Positioned(
+            left: 111,
+            top: 509,
+            width: 30,
+            height: 30,
+            child: TPImg(name: asset),
+          ),
         Positioned(
           left: 70,
           top: 605,
@@ -190,16 +222,20 @@ class _TPRankChest extends StatelessWidget {
           height: 55,
           child: TPDialogMotion(
             effect: TPDialogEffect.rise,
-            child: TPDialogButton(label: r'Claim $12', onPressed: onPressed),
+            child: TPDialogButton(
+              label: opened && !showAd ? 'Continue' : 'Claim $label',
+              onPressed: onPressed,
+            ),
           ),
         ),
-        const Positioned(
-          left: 269,
-          top: 589,
-          width: 36,
-          height: 35,
-          child: IgnorePointer(child: _TPRewardAdBadge()),
-        ),
+        if (showAd)
+          const Positioned(
+            left: 269,
+            top: 589,
+            width: 36,
+            height: 35,
+            child: IgnorePointer(child: _TPRewardAdBadge()),
+          ),
       ],
     );
   }
@@ -235,10 +271,15 @@ class _TPSpineChestState extends State<_TPSpineChest> {
   }
 }
 
-class _TPWheelExit extends StatelessWidget {
-  const _TPWheelExit({required this.onClose});
+class TPExitRetentionDialog extends StatelessWidget {
+  const TPExitRetentionDialog({
+    super.key,
+    required this.onExit,
+    required this.onKeepPlaying,
+  });
 
-  final VoidCallback onClose;
+  final VoidCallback onExit;
+  final VoidCallback onKeepPlaying;
 
   @override
   Widget build(BuildContext context) {
@@ -270,32 +311,6 @@ class _TPWheelExit extends StatelessWidget {
                   ),
                 ),
                 const Positioned(
-                  left: 31,
-                  top: 54,
-                  width: 190,
-                  height: 36,
-                  child: _TPRewardLabel(
-                    'Wait!',
-                    size: 30,
-                    color: Color(0xFF001439),
-                    weight: FontWeight.w900,
-                    align: TextAlign.start,
-                  ),
-                ),
-                const Positioned(
-                  left: 31,
-                  top: 92,
-                  width: 257,
-                  height: 26,
-                  child: _TPRewardLabel(
-                    'You next surprise is almost ready',
-                    size: 15,
-                    color: Color(0xFF001439),
-                    weight: FontWeight.w800,
-                    align: TextAlign.start,
-                  ),
-                ),
-                const Positioned(
                   left: 231,
                   top: 0,
                   width: 138,
@@ -307,6 +322,32 @@ class _TPWheelExit extends StatelessWidget {
                   ),
                 ),
                 const Positioned(
+                  left: 31,
+                  top: 54,
+                  width: 190,
+                  height: 36,
+                  child: _TPRewardLabel(
+                    'Wait!',
+                    size: 32,
+                    color: Color(0xFF001439),
+                    weight: FontWeight.w600,
+                    align: TextAlign.start,
+                  ),
+                ),
+                const Positioned(
+                  left: 31,
+                  top: 92,
+                  width: 257,
+                  height: 26,
+                  child: _TPRewardLabel(
+                    'You next surprise is almost ready',
+                    size: 16,
+                    color: Color(0xFF001439),
+                    weight: FontWeight.w600,
+                    align: TextAlign.start,
+                  ),
+                ),
+                const Positioned(
                   left: 0,
                   right: 0,
                   top: 123,
@@ -314,6 +355,9 @@ class _TPWheelExit extends StatelessWidget {
                   child: _TPRewardPanel(
                     color: Color(0xFFFEFEF3),
                     radius: BorderRadius.vertical(top: Radius.circular(25)),
+                    border: Border.fromBorderSide(
+                      BorderSide(color: Colors.white, width: 3),
+                    ),
                   ),
                 ),
                 const Positioned(
@@ -330,8 +374,10 @@ class _TPWheelExit extends StatelessWidget {
                   height: 47,
                   child: _TPRewardLabel(
                     'Leave now and you’ll miss today’s bonus spin.\nWould you like to stay and check it out?',
-                    size: 14,
+                    size: 15,
                     color: Color(0xFF000F34),
+                    weight: FontWeight.w400,
+                    lineHeight: 22 / 15,
                     maxLines: 2,
                   ),
                 ),
@@ -344,7 +390,7 @@ class _TPWheelExit extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       side: const BorderSide(color: Color(0xFFCFD2DB)),
                     ),
-                    onPressed: onClose,
+                    onPressed: onExit,
                     child: const _TPRewardLabel(
                       'Exit Anyway',
                       size: 16,
@@ -359,7 +405,9 @@ class _TPWheelExit extends StatelessWidget {
                   height: 56,
                   child: TPDialogButton(
                     label: 'Keep Playing',
-                    onPressed: onClose,
+                    style: TPDialogButtonStyle.glossyBlue,
+                    labelSize: 22,
+                    onPressed: onKeepPlaying,
                   ),
                 ),
               ],
@@ -371,30 +419,73 @@ class _TPWheelExit extends StatelessWidget {
   }
 }
 
-class _TPMoneyAward extends StatelessWidget {
-  const _TPMoneyAward({required this.cashApp});
+/// 收款卡片和奖励飞入首页进度的动画。
+class TPEarningsAnimation extends StatelessWidget {
+  const TPEarningsAnimation({
+    super.key,
+    required this.cashApp,
+    this.balanceCard,
+    this.balanceBounds,
+    this.tree,
+    this.rewardLabel = r'$100',
+    this.appleAsset,
+    this.onCompleted,
+  });
 
   final bool cashApp;
+  final Widget? balanceCard;
+  final Rect? balanceBounds;
+  final Widget? tree;
+  final String rewardLabel;
+  final String? appleAsset;
+  final VoidCallback? onCompleted;
+
+  /// 飞行动画进入余额高亮前，完成余额滚动。
+  static const balanceRollMilliseconds = 1430;
 
   @override
-  Widget build(BuildContext context) {
-    return TPDialogStage(
-      children: [
-        Positioned(
-          left: 10,
-          top: 73,
-          width: 350,
-          height: 101,
-          child: _TPRewardBalance(cashApp: cashApp),
+  Widget build(BuildContext context) => TPDialogStage.builder(
+    builder: (stageBounds) {
+      final bounds = balanceBounds;
+      final stageScale = stageBounds.width / TPDialogStage.designSize.width;
+      final card = bounds == null
+          ? Rect.fromLTWH(
+              balanceCard == null ? 10 : 0,
+              73,
+              balanceCard == null ? 350 : TPDialogStage.designSize.width,
+              101,
+            )
+          : Rect.fromLTWH(
+              (bounds.left - stageBounds.left) / stageScale,
+              (bounds.top - stageBounds.top) / stageScale,
+              bounds.width / stageScale,
+              bounds.height / stageScale,
+            );
+      final cardScale = card.width / (balanceCard == null ? 350 : 375);
+      final glint = Rect.fromLTWH(
+        card.left + (balanceCard == null ? 15 : 24) * cardScale,
+        card.top + 60 * card.height / 101,
+        122 * cardScale,
+        16 * card.height / 101,
+      );
+      return [
+        Positioned.fromRect(
+          rect: card,
+          child: balanceCard == null
+              ? _TPRewardBalance(cashApp: cashApp)
+              : FittedBox(
+                  fit: BoxFit.fill,
+                  child: SizedBox(width: 375, height: 101, child: balanceCard),
+                ),
         ),
-        const Positioned(
+        Positioned(
           left: 91,
           top: 211,
           width: 194,
           height: 194,
           child: TPDialogMotion(
             effect: TPDialogEffect.celebration,
-            child: _TPRewardImage('queue_tree'),
+            child: tree ?? const _TPRewardImage('queue_tree'),
           ),
         ),
         Positioned(
@@ -405,7 +496,11 @@ class _TPMoneyAward extends StatelessWidget {
           child: TPDialogMotion(
             effect: TPDialogEffect.celebration,
             delay: const Duration(milliseconds: 100),
-            child: _TPMoneyCard(cashApp: cashApp),
+            child: _TPMoneyCard(
+              cashApp: cashApp,
+              rewardLabel: rewardLabel,
+              appleAsset: appleAsset,
+            ),
           ),
         ),
         const Positioned(
@@ -419,10 +514,20 @@ class _TPMoneyAward extends StatelessWidget {
             shadows: [Shadow(blurRadius: 8, color: Colors.black)],
           ),
         ),
-        Positioned.fill(child: _TPRewardBillFlight(key: ValueKey(cashApp))),
-      ],
-    );
-  }
+        Positioned.fill(
+          child: _TPRewardFlight(
+            key: ValueKey((cashApp, appleAsset)),
+            asset:
+                appleAsset ??
+                'assets/image/onboarding/06_10/tp_onboarding_07_cash_bill.png',
+            target: Offset(glint.left + 33 * cardScale, glint.center.dy),
+            glintBounds: glint,
+            onCompleted: onCompleted,
+          ),
+        ),
+      ];
+    },
+  );
 }
 
 class _TPRewardBalance extends StatelessWidget {
@@ -482,12 +587,21 @@ class _TPRewardBalance extends StatelessWidget {
           top: 13,
           width: vipExpiry ? 223 : 152,
           height: 39,
-          child: _TPRewardLabel(
-            vipExpiry ? "VIP Benefits Won’t Last Forever!" : r'$999.75',
-            size: vipExpiry ? 20 : 27,
-            weight: FontWeight.w800,
-            align: TextAlign.start,
-          ),
+          child: vipExpiry
+              ? const _TPRewardLabel(
+                  "VIP Benefits Won’t Last Forever!",
+                  size: 20,
+                  weight: FontWeight.w800,
+                  align: TextAlign.start,
+                )
+              : const TPDollarBalance(
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 27,
+                    fontWeight: FontWeight.w800,
+                    height: 1.12,
+                  ),
+                ),
         ),
         if (!vipExpiry)
           Positioned(
@@ -572,9 +686,15 @@ class _TPRewardBalance extends StatelessWidget {
 }
 
 class _TPMoneyCard extends StatelessWidget {
-  const _TPMoneyCard({required this.cashApp});
+  const _TPMoneyCard({
+    required this.cashApp,
+    required this.rewardLabel,
+    this.appleAsset,
+  });
 
   final bool cashApp;
+  final String rewardLabel;
+  final String? appleAsset;
 
   @override
   Widget build(BuildContext context) {
@@ -627,31 +747,44 @@ class _TPMoneyCard extends StatelessWidget {
                       fit: BoxFit.contain,
                     ),
                   ),
-                  const Positioned(
+                  Positioned(
                     left: 10,
                     top: 43,
                     width: 96,
                     height: 34,
                     child: _TPRewardLabel(
-                      r'$100',
+                      rewardLabel,
                       size: 32,
                       weight: FontWeight.w900,
                       align: TextAlign.start,
                     ),
                   ),
-                  Positioned(
-                    right: 19,
-                    bottom: 11,
-                    child: _TPRewardDot(
-                      color: cashApp ? const Color(0xFF445EF4) : Colors.red,
-                      diameter: 22,
+                  if (appleAsset case final asset?)
+                    Positioned(
+                      right: 12,
+                      bottom: 9,
+                      width: 28,
+                      height: 28,
+                      child: TPImg(name: asset, fit: BoxFit.contain),
+                    )
+                  else ...[
+                    Positioned(
+                      right: 19,
+                      bottom: 11,
+                      child: _TPRewardDot(
+                        color: cashApp ? const Color(0xFF445EF4) : Colors.red,
+                        diameter: 22,
+                      ),
                     ),
-                  ),
-                  const Positioned(
-                    right: 5,
-                    bottom: 11,
-                    child: _TPRewardDot(color: Color(0xFFFFDA34), diameter: 22),
-                  ),
+                    const Positioned(
+                      right: 5,
+                      bottom: 11,
+                      child: _TPRewardDot(
+                        color: Color(0xFFFFDA34),
+                        diameter: 22,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -662,30 +795,42 @@ class _TPMoneyCard extends StatelessWidget {
   }
 }
 
-class _TPRewardBillFlight extends StatefulWidget {
-  const _TPRewardBillFlight({super.key});
+class _TPRewardFlight extends StatefulWidget {
+  const _TPRewardFlight({
+    super.key,
+    required this.asset,
+    required this.target,
+    required this.glintBounds,
+    this.onCompleted,
+  });
+
+  final String asset;
+  final Offset target;
+  final Rect glintBounds;
+  final VoidCallback? onCompleted;
 
   @override
-  State<_TPRewardBillFlight> createState() => _TPRewardBillFlightState();
+  State<_TPRewardFlight> createState() => _TPRewardFlightState();
 }
 
-class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
+class _TPRewardFlightState extends State<_TPRewardFlight>
     with SingleTickerProviderStateMixin {
-  static const _duration = 1500;
   static const _count = 9;
   static const _stagger = 70;
   static const _fadeTime = 70;
-  static const _travelTime = _duration - (_count - 1) * _stagger - _fadeTime;
-  static const _glintStart = _duration - _fadeTime;
+  static const _glintStart = TPEarningsAnimation.balanceRollMilliseconds;
+  static const _travelTime = _glintStart - (_count - 1) * _stagger;
   static const _glintDuration = 180;
   static const _timelineDuration = _glintStart + _glintDuration;
   static const _start = Offset(91, 411);
-  static const _end = Offset(58, 144);
 
-  late final _flight = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: _timelineDuration),
-  );
+  late final _flight =
+      AnimationController(
+        vsync: this,
+        animationBehavior: AnimationBehavior.preserve,
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.completed) widget.onCompleted?.call();
+      });
 
   bool? _reduceMotion;
 
@@ -695,9 +840,12 @@ class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (reduceMotion == _reduceMotion) return;
     _reduceMotion = reduceMotion;
-    if (reduceMotion) {
+    if (reduceMotion && widget.onCompleted == null) {
       _flight.value = 1;
     } else if (!_flight.isCompleted) {
+      _flight.duration = Duration(
+        milliseconds: reduceMotion ? 1100 : _timelineDuration,
+      );
       _flight.forward();
     }
   }
@@ -716,15 +864,11 @@ class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
       child: ExcludeSemantics(
         child: AnimatedBuilder(
           animation: _flight,
-          child: const TPImg(
-            name:
-                'assets/image/onboarding/06_10/tp_onboarding_07_cash_bill.png',
-            fit: BoxFit.contain,
-          ),
+          child: TPImg(name: widget.asset, fit: BoxFit.contain),
           builder: (context, artwork) {
             final elapsed = _flight.value * _timelineDuration;
             final glint = (elapsed - _glintStart) / _glintDuration;
-            final bills = <Widget>[];
+            final rewards = <Widget>[];
             for (var index = 0; index < _count; index++) {
               final age = elapsed - index * _stagger;
               if (age <= 0 || age >= _travelTime + _fadeTime) continue;
@@ -735,16 +879,16 @@ class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
               final sway = math.sin(math.pi * eased) * direction;
               final center = Offset.lerp(
                 _start,
-                _end,
+                widget.target,
                 eased,
               )!.translate(sway * (12 + 5 * (index % 4)), 0);
               final size = 52 + 6.0 * (index % 3) - 24 * eased;
               final fadeIn = (age / 85).clamp(0.0, 1.0);
               final fadeOut = ((age - _travelTime) / _fadeTime).clamp(0.0, 1.0);
 
-              bills.add(
+              rewards.add(
                 Positioned(
-                  key: ValueKey('tp-dialog-money-bill-$index'),
+                  key: ValueKey('tp-dialog-reward-flight-$index'),
                   left: center.dx - size / 2,
                   top: center.dy - size / 2,
                   width: size,
@@ -760,12 +904,9 @@ class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
               fit: StackFit.expand,
               children: [
                 if (glint > 0 && glint < 1)
-                  Positioned(
+                  Positioned.fromRect(
                     key: const ValueKey('tp-dialog-money-balance-glint'),
-                    left: 25,
-                    top: 133,
-                    width: 122,
-                    height: 16,
+                    rect: widget.glintBounds,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(8),
                       child: Stack(
@@ -796,7 +937,7 @@ class _TPRewardBillFlightState extends State<_TPRewardBillFlight>
                       ),
                     ),
                   ),
-                ...bills,
+                ...rewards,
               ],
             );
           },
@@ -1603,6 +1744,7 @@ class _TPRewardLabel extends StatelessWidget {
     this.weight = FontWeight.w500,
     this.align = TextAlign.center,
     this.maxLines = 1,
+    this.lineHeight = 1.12,
     this.shadows,
   });
 
@@ -1612,6 +1754,7 @@ class _TPRewardLabel extends StatelessWidget {
   final FontWeight weight;
   final TextAlign align;
   final int maxLines;
+  final double lineHeight;
   final List<Shadow>? shadows;
 
   @override
@@ -1625,7 +1768,7 @@ class _TPRewardLabel extends StatelessWidget {
         fontSize: size,
         fontWeight: weight,
         shadows: shadows,
-        height: 1.12,
+        height: lineHeight,
       ),
     ),
   );

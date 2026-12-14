@@ -6,6 +6,7 @@ import 'package:adjust_sdk/adjust_ad_revenue.dart';
 import 'package:cloudx_flutter/cloudx.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:treeperks/TPTool/TPLocalProvider.dart';
 import 'package:treeperks/TPTool/TPInitSdk.dart';
 import 'package:thinkup_sdk/at_interstitial.dart';
@@ -17,8 +18,8 @@ import '../TPDialog/TPAccountDialogs.dart';
 import '../TPDialog/TPDialogs.dart';
 import '../TPModel/TPAdModel.dart';
 import 'TPFKManger.dart';
+import 'TPGameProgress.dart';
 import 'TPLogger.dart';
-import 'TPNumberHelpers.dart';
 import 'TPTBAEventTool.dart';
 
 Map<String, dynamic> tp_defaultAdConfig = {
@@ -28,15 +29,15 @@ Map<String, dynamic> tp_defaultAdConfig = {
       "platform": "topon",
       "adtype": "interstitial",
       "ctime": 3000,
-      "weight": 3
+      "weight": 3,
     },
     {
       "unitId": "nyr8CPqDRNZRcZmZeBVIK",
       "platform": "cloudx",
       "adtype": "interstitial",
       "ctime": 3000,
-      "weight": 3
-    }
+      "weight": 3,
+    },
   ],
   "rv": [
     {
@@ -44,16 +45,16 @@ Map<String, dynamic> tp_defaultAdConfig = {
       "platform": "topon",
       "adtype": "reward",
       "ctime": 3000,
-      "weight": 3
+      "weight": 3,
     },
     {
       "unitId": "FGPueNGqaa88h1fp-_-Y4",
       "platform": "cloudx",
       "adtype": "reward",
       "ctime": 3000,
-      "weight": 3
-    }
-  ]
+      "weight": 3,
+    },
+  ],
 };
 
 class TPPigAdModel {
@@ -86,6 +87,13 @@ class TPPigAdModel {
 }
 
 class TPPigAds {
+  /// 广告位名称末尾使用 `_rv` 表示激励广告。
+  static const rewardedPlacementId = '_rv';
+
+  /// 广告位名称末尾使用 `_int` 表示插屏广告。
+  static const interstitialPlacementId = '_int';
+  static const _dailyImpressionsKey = 'tp_ad_daily_impressions';
+
   static final TPPigAds _instance = TPPigAds._internal();
 
   factory TPPigAds() {
@@ -105,10 +113,12 @@ class TPPigAds {
   String? quizAdPlaceID;
 
   Function(bool)? onAdClosed;
+  Future<void> Function()? _onDisplayFailed;
+  bool _preparingAd = false;
+  bool _showingProblem = false;
+  bool _countedActiveImpression = false;
   // 保存上次播放广告时间
   DateTime? _savedTime = DateTime.now();
-  // 保存上次播放到关闭广告时间
-  DateTime? _savedPlayAndCloseTime;
 
   DateTime int_start = DateTime.now();
 
@@ -123,11 +133,32 @@ class TPPigAds {
   // 是否显示广告中
   late bool is_showAd = false;
   // 测试打开，上线关闭
-  final bool skipAd = false;
+  final bool skipAd = true;
+
+  /// 在聚合 SDK 就绪后预加载冷启动插屏或新手流程的首个激励广告。
+  void preloadForLaunch(String source, {required bool interstitial}) {
+    final config = _TPPigAdModel ?? psPigAdModel;
+    if (config == null) return;
+    final adType = interstitial ? 'interstitial' : 'reward';
+    final units = (interstitial ? config.iv : config.rv).where(
+      (unit) => unit.platform == source &&
+          !_ads.any((ad) => ad.ad_identifer == unit.unitId),
+    );
+    addAds(units.toList());
+    if (!_pigAdDelegateCreated && _ads.isNotEmpty) _createListener();
+    _requestAd(
+      defaultIndex: [
+        for (var i = 0; i < _ads.length; i++)
+          if (_ads[i].source == source && _ads[i].type == adType) i,
+      ],
+    );
+  }
 
   Future<void> init({TPAdModel? inputAd}) async {
     _ads = [];
-    ASLogger.instance.debug("$runtimeType init ad json,remote value is $inputAd");
+    ASLogger.instance.debug(
+      "$runtimeType init ad json,remote value is $inputAd",
+    );
     try {
       await setAdConfigData(inputAdModel: inputAd ?? psPigAdModel);
       _getCacheData();
@@ -167,149 +198,150 @@ class TPPigAds {
     _adRevenues = 0;
   }
 
-  void tp_showAd(
-      BuildContext context,
-      String placeID, {
-        required Function(bool) onCacheResponse,
-        required Function(bool) adDidClosed,
-        bool mustShow = false,
-        bool showDialog = true,
-      }) async {
+  /// 统一播放入口。激励只查激励库存，插屏先按当前本地美元余额判断概率。
+  /// 广告位可以直接使用 `_rv`、`_int`，也可以在后缀前加场景名。
+  /// `mustShow` 让冷启动等有明确展示规则的场景直接检查插屏库存。
+  /// `adDidClosed` 在 SDK 报告关闭时返回 true，调用方可以发放本地奖励。
+  /// 展示失败时返回 false。`onProblem` 可将弹窗交给有独立领奖弹窗的调用方。
+  Future<void> tp_showAd(
+    BuildContext context,
+    String placeID, {
+    required Function(bool) onCacheResponse,
+    required Function(bool) adDidClosed,
+    bool mustShow = false,
+    bool showDialog = true,
+    void Function(TPAccountDialogKind)? onProblem,
+  }) async {
     if (skipAd) {
       adDidClosed.call(true);
       resetHandler();
       return;
     }
-    // 展示上限
-    if (TPLocalProvider.instance.tp_ad_show_index >
-        TPFKManger().fkModel.behavior.ad_daily_show &&
-        TPFKManger().fkModel.ui.behavior == 1) {
-      unawaited(TPDialogs.showAccount(context, TPAccountDialogKind.adLimit));
-      onCacheResponse.call(false);
-      resetHandler();
+    final adType = switch (placeID) {
+      final id when id.endsWith(rewardedPlacementId) => 'reward',
+      final id when id.endsWith(interstitialPlacementId) => 'interstitial',
+      _ => null,
+    };
+    if (adType == null) {
+      ASLogger.instance.warning('Invalid ad placement: $placeID');
+      onCacheResponse(false);
       return;
     }
-    // 风控
-    if (await TPFKManger().tp_checkAllStatus()) {
-      ASLogger.instance.debug('风控不发起广告显示');
-      if (context.mounted) {
-        unawaited(
-          TPDialogs.showToast(
-            context,
-            'Something went wrong, please try again later.',
-          ),
-        );
+    if (_preparingAd ||
+        _showingProblem ||
+        onAdClosed != null ||
+        someAdIsShowing()) {
+      onCacheResponse(false);
+      return;
+    }
+
+    Future<void> reportProblem([TPAccountDialogKind? kind]) async {
+      if (!showDialog && onProblem == null) return;
+      final problem = kind ?? await _classifyUnavailableAd();
+      onProblem?.call(problem);
+      if (showDialog && context.mounted) {
+        unawaited(showProblem(context, problem));
       }
-      tp_event_fire('tp_fk_un', {});
-      onCacheResponse.call(false);
-      resetHandler();
-      return;
     }
 
-    if (someAdIsShowing()) {
-      ASLogger.instance.debug("$runtimeType ad is showing,cancel this request");
-      return;
-    }
-    onAdClosed ??= adDidClosed;
-    quizAdPlaceID ??= placeID;
-    String adType = placeID.contains("rv") ? "rv" : "int";
-    bool defaultMode = _TPPigAdModel?.alternateMode ?? false;
-    ASLogger.instance.debug("$runtimeType ad service request to show [$quizAdPlaceID], ad type is $adType, use mode #$defaultMode");
-    tp_event_fire('nskdh_ad_chance', {"ad_pos_id": placeID});
+    _preparingAd = true;
+    try {
+      if (adType == 'interstitial' && !mustShow) {
+        final TPGameProgress config;
+        try {
+          config = await TPGameProgress.load();
+        } catch (error) {
+          ASLogger.instance.warning(
+            'Unable to read interstitial probability: $error',
+          );
+          onCacheResponse(false);
+          return;
+        }
+        if (!config.shouldShowInterstitial(
+          TPLocalProvider.instance.tp_dolas_number,
+        )) {
+          onCacheResponse(false);
+          return;
+        }
+      }
 
-    if (defaultMode == false) {
-      _showA(
-        adType,
-        placeID,
-        onCacheResponse,
-        context: context.mounted ? context : null,
-        showDialog: showDialog,
-      );
-    } else {
-      _showB(
-        adType,
-        placeID,
-        onCacheResponse,
-        context: context.mounted ? context : null,
-        showDialog: showDialog,
-      );
+      final risk = TPFKManger();
+      final limit = risk.fkModel.behavior.ad_daily_show;
+      if (risk.fkModel.ui.behavior == 1 &&
+          limit > 0 &&
+          await _dailyImpressions() >= limit) {
+        await reportProblem(TPAccountDialogKind.adLimit);
+        onCacheResponse(false);
+        return;
+      }
+      if (await risk.tp_checkAllStatus()) {
+        ASLogger.instance.debug('风控不发起广告显示');
+        tp_event_fire('tp_fk_un', {});
+        await reportProblem(TPAccountDialogKind.adLimit);
+        onCacheResponse(false);
+        return;
+      }
+      if (!context.mounted) {
+        onCacheResponse(false);
+        return;
+      }
+      onAdClosed = adDidClosed;
+      _onDisplayFailed = reportProblem;
+      quizAdPlaceID = placeID;
+      tp_event_fire('nskdh_ad_chance', {"ad_pos_id": placeID});
+
+      await _showCachedAd(adType, placeID, onCacheResponse, context);
+    } finally {
+      _preparingAd = false;
     }
   }
 
-  void _showA(
-      String adType,
-      String placeID,
-      Function(bool) onCacheResponse, {
-        BuildContext? context,
-        bool showDialog = true,
-      }) async {
-    final isInt = adType == "int";
-    final realType = isInt ? "interstitial" : "reward";
+  Future<void> _showCachedAd(
+    String adType,
+    String placeID,
+    Function(bool) onCacheResponse,
+    BuildContext context,
+  ) async {
+    for (final index in _cachedAdIndices(adType)) {
+      final ad = _ads[index];
 
-    final showIndex = _findShowIndex(realType, false);
+      ASLogger.instance.debug(
+        "$runtimeType prepare to show ad,type=$adType, id=${ad.ad_identifer}",
+      );
 
-    if (showIndex != -1) {
-      final ad = _ads[showIndex];
-
-      ASLogger.instance.debug("$runtimeType prepare to show ad [A],type=$adType, id=${ad.ad_identifer}");
-
-      final showed = await _tryShowAd(ad, context, placeID);
-      if (showed) return;
-
-      // show 失败兜底
-      onCacheResponse(false);
-      resetHandler();
-      ad.status = 0;
-      _requestAd(defaultIndex: [showIndex]);
-      return;
-    } else {
-      if (context != null && showDialog == true) {
-        unawaited(showfaildDiolog(context));
+      try {
+        if (await _tryShowAd(ad, placeID, context)) return;
+      } catch (error) {
+        ASLogger.instance.warning('Unable to show ad $placeID: $error');
       }
-    }
 
-    ASLogger.instance.debug("$runtimeType prepare to show ad [A],type=$adType but no caches find!!");
+      is_showAd = false;
+      ad.status = 0;
+    }
+    ASLogger.instance.debug(
+      "$runtimeType prepare to show ad,type=$adType but no caches find!!",
+    );
     tp_event_fire("nskdh_ad_impression_fail", {
       "ad_pos_id": placeID,
       "reason": 'notPrepared',
     });
 
-    onCacheResponse(false);
-    resetHandler();
-
-    final notRequestingAd = _findNotRequestingAds(realType);
+    try {
+      await _onDisplayFailed?.call();
+    } finally {
+      resetHandler();
+    }
+    final notRequestingAd = _findNotRequestingAds(adType);
     if (notRequestingAd.isNotEmpty) {
       _requestAd(defaultIndex: notRequestingAd);
-      return;
     }
-
-    ASLogger.instance.debug("$runtimeType onCacheResponse is not ready!!! error $quizAdPlaceID");
+    onCacheResponse(false);
   }
 
-  int _findShowIndex(String adType, bool compare) {
-    int showIndex = -1;
-    double bestEcpm = double.negativeInfinity;
-
-    for (int i = 0; i < _ads.length; i++) {
-      final ad = _ads[i];
-
-      // 必须是已缓存广告
-      if (ad.status != 1) continue;
-
-      // 非 compare 模式：只选指定类型
-      if (!compare && ad.type != adType) continue;
-
-      // compare 模式下：reward 场景允许跨类型比较
-      if (compare && adType != "reward" && ad.type != adType) continue;
-
-      if (ad.ecpm > bestEcpm) {
-        bestEcpm = ad.ecpm;
-        showIndex = i;
-      }
-    }
-
-    return showIndex;
-  }
+  List<int> _cachedAdIndices(String adType) => [
+    for (var i = 0; i < _ads.length; i++)
+      if (_ads[i].status == 1 && _ads[i].type == adType) i,
+  ]..sort((a, b) => _ads[b].ecpm.compareTo(_ads[a].ecpm));
 
   List<int> _findNotRequestingAds(String adType) {
     final result = <int>[];
@@ -322,122 +354,66 @@ class TPPigAds {
   }
 
   Future<bool> _tryShowAd(
-      TPPigAdModel ad,
-      BuildContext? context,
-      String placeID,
-      ) async {
-    if (ad.source == "cloudx") {
-      if (ad.type == "reward") {
-        final ready = await CloudX.isRewardedReady(adUnitId: ad.ad_identifer);
-        if (!ready) {
-          tp_event_fire("nskdh_ad_impression_fail", {
-            "ad_pos_id": placeID,
-            "reason": 'notPrepared',
-          });
-          return false;
-        }
-        is_showAd = true;
-        CloudX.showRewarded(adUnitId: ad.ad_identifer);
-      } else {
-        final ready = await CloudX.isInterstitialReady(
-          adUnitId: ad.ad_identifer,
-        );
-        if (!ready) {
-          tp_event_fire("nskdh_ad_impression_fail", {
-            "ad_pos_id": placeID,
-            "reason": 'notPrepared',
-          });
-          return false;
-        }
-        is_showAd = true;
-        CloudX.showInterstitial(adUnitId: ad.ad_identifer);
-      }
-    } else if (ad.type == "reward") {
-      final ready = await ATRewardedManager.rewardedVideoReady(
-        placementID: ad.ad_identifer,
-      );
-      if (!ready) {
-        tp_event_fire("nskdh_ad_impression_fail", {
-          "ad_pos_id": placeID,
-          "reason": 'notPrepared',
-        });
-        return false;
-      }
-      is_showAd = true;
-      ATRewardedManager.showRewardedVideo(placementID: ad.ad_identifer);
-    } else {
-      final ready = await ATInterstitialManager.hasInterstitialAdReady(
-        placementID: ad.ad_identifer,
-      );
-      if (!ready) {
-        tp_event_fire("nskdh_ad_impression_fail", {
-          "ad_pos_id": placeID,
-          "reason": 'notPrepared',
-        });
-        return false;
-      }
-      is_showAd = true;
-      ATInterstitialManager.showInterstitialAd(placementID: ad.ad_identifer);
+    TPPigAdModel ad,
+    String placeID,
+    BuildContext context,
+  ) async {
+    final id = ad.ad_identifer;
+    final isCloudX = ad.source == 'cloudx';
+    final isRewarded = ad.type == 'reward';
+    final readiness = switch ((isCloudX, isRewarded)) {
+      (true, true) => CloudX.isRewardedReady(adUnitId: id),
+      (true, false) => CloudX.isInterstitialReady(adUnitId: id),
+      (false, true) => ATRewardedManager.rewardedVideoReady(placementID: id),
+      (false, false) => ATInterstitialManager.hasInterstitialAdReady(
+        placementID: id,
+      ),
+    };
+    final ready = await readiness.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () => false,
+    );
+    if (!ready || !context.mounted) {
+      tp_event_fire("nskdh_ad_impression_fail", {
+        "ad_pos_id": placeID,
+        "reason": 'notPrepared',
+      });
+      return false;
     }
 
+    is_showAd = true;
     ad.status = 2;
-
-    return true;
-  }
-
-  void _showB(
-      String adType,
-      String placeID,
-      Function(bool) onCacheResponse, {
-        BuildContext? context,
-        bool showDialog = false,
-      }) async {
-    final isInt = adType == "int";
-    final realType = isInt ? "interstitial" : "reward";
-
-    final showIndex = _findShowIndex(realType, true);
-
-    if (showIndex != -1) {
-      final ad = _ads[showIndex];
-
-      ASLogger.instance.debug("$runtimeType prepare to show ad [B],type=$adType, id=${ad.ad_identifer}");
-
-      final showed = await _tryShowAd(ad, context, placeID);
-      if (showed) return;
-
-      // show 失败兜底
-      onCacheResponse(false);
-      resetHandler();
-      ad.status = 0;
-      _requestAd(defaultIndex: [showIndex]);
-      return;
-    } else {
-      if (context != null && showDialog == true) {
-        unawaited(showfaildDiolog(context));
+    if (isCloudX) {
+      if (isRewarded) {
+        CloudX.showRewarded(adUnitId: id);
+      } else {
+        CloudX.showInterstitial(adUnitId: id, placement: placeID);
       }
+    } else {
+      // TopOn Android 通过事件报告播放结果，展示方法本身可能不会返回。
+      final closeCallback = onAdClosed;
+      final request = isRewarded
+          ? ATRewardedManager.showRewardedVideo(placementID: id)
+          : ATInterstitialManager.showInterstitialAd(placementID: id);
+      unawaited(
+        request.then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stackTrace) async {
+            if (ad.status == 2 &&
+                quizAdPlaceID == placeID &&
+                identical(onAdClosed, closeCallback)) {
+              await _adDidDisplayedError(id, error.toString());
+            }
+          },
+        ),
+      );
     }
-
-    ASLogger.instance.debug("$runtimeType prepare to show ad [B],type=$adType but no caches find!!");
-    tp_event_fire("nskdh_ad_impression_fail", {
-      "ad_pos_id": placeID,
-      "reason": 'notPrepared',
-    });
-
-    onCacheResponse(false);
-    resetHandler();
-
-    final notRequestingAd = _findNotRequestingAds(realType);
-    if (notRequestingAd.isNotEmpty) {
-      _requestAd(defaultIndex: notRequestingAd);
-      return;
-    }
-
-    ASLogger.instance.debug("$runtimeType onCacheResponse is not ready!!! error $quizAdPlaceID");
+    return true;
   }
 
   void adImpression(Map extMap) async {
     ASLogger.instance.debug('extMap1=$extMap');
-    double ecpms = extMap['publisher_revenue'] ?? 0.0;
+    final ecpms = _parseAdRevenue(extMap['publisher_revenue']) ?? 0.0;
     String adunit_format = extMap['adunit_format'] ?? '';
     tp_ad_fire({
       "strange": ecpms * 1000000,
@@ -481,20 +457,66 @@ class TPPigAds {
     TPFacebookAnalytics.logPurchase(ecpms, "USD");
   }
 
-  // 显示失败弹框
-  Future<void> showfaildDiolog(BuildContext context) async {
-    final isConnected = await TPNetworkUtils.isConnected();
-    if (!context.mounted) return;
+  /// 显示同一个广告错误弹窗一次。返回 true 表示点了主按钮。
+  Future<bool?> showProblem(
+    BuildContext context,
+    TPAccountDialogKind kind,
+  ) async {
+    if (!context.mounted ||
+        _showingProblem ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return null;
+    }
+    _showingProblem = true;
+    try {
+      return await TPDialogs.showAccountNoticeAction(context, kind);
+    } catch (error) {
+      ASLogger.instance.warning('Unable to display the ad notice: $error');
+      return null;
+    } finally {
+      _showingProblem = false;
+    }
+  }
 
-    ASLogger.instance.debug(isConnected ? '有网加载失败' : '设备无网络连接');
-    unawaited(
-      TPDialogs.showAccount(
-        context,
-        isConnected
-            ? TPAccountDialogKind.adUnavailable
-            : TPAccountDialogKind.network,
-      ),
-    );
+  Future<TPAccountDialogKind> _classifyUnavailableAd() async {
+    try {
+      final connected = await TPNetworkUtils.isConnected().timeout(
+        const Duration(seconds: 1),
+      );
+      if (!connected) return TPAccountDialogKind.network;
+    } catch (error) {
+      ASLogger.instance.warning('Unable to check ad connectivity: $error');
+    }
+    return TPAccountDialogKind.adUnavailable;
+  }
+
+  /// 本地自然日内成功展示过的广告数，与累计展示次数分开记录。
+  Future<int> _dailyImpressions({bool increment = false}) async {
+    try {
+      final today = DateUtils.dateOnly(DateTime.now()).toIso8601String();
+      final preferences = await SharedPreferences.getInstance();
+      final count = switch (preferences.getStringList(_dailyImpressionsKey)) {
+        [final day, final value] when day == today => max(
+          0,
+          int.tryParse(value) ?? 0,
+        ),
+        _ => 0,
+      };
+      if (!increment) return count;
+      final updated = count + 1;
+      if (!await preferences.setStringList(_dailyImpressionsKey, [
+        today,
+        updated.toString(),
+      ])) {
+        ASLogger.instance.warning('Unable to save the daily ad impression');
+      }
+      return updated;
+    } catch (error) {
+      ASLogger.instance.warning(
+        'Unable to read the daily ad impressions: $error',
+      );
+      return 0;
+    }
   }
 
   void adShowed() async {
@@ -542,61 +564,63 @@ extension TPAdServiceExtension on TPPigAds {
     _TPPigAdModel = inputAdModel;
   }
 
-  void _requestAd({List<int>? defaultIndex}) async {
+  void _requestAd({List<int>? defaultIndex}) {
     for (int i = 0; i < _ads.length; i++) {
       if (defaultIndex != null && !defaultIndex.contains(i)) {
         continue;
       }
-      TPPigAdModel ad = _ads[i];
-      int status = ad.status;
-      String type = ad.type;
-      String source = ad.source;
-      String adID = ad.ad_identifer;
-
-      if (status == 0) {
-        if (type == "interstitial") {
-          if (source == "cloudx") {
-            CloudX.loadInterstitial(adUnitId: adID);
-          } else {
-            ATInterstitialManager.loadInterstitialAd(
-              placementID: adID,
-              extraMap: {},
-            );
-          }
-        } else if (type == "reward") {
-          if (source == "cloudx") {
-            CloudX.loadRewarded(adUnitId: adID);
-          } else {
-            ATRewardedManager.loadRewardedVideo(
-              placementID: adID,
-              extraMap: {},
-            );
-          }
-        }
-        ASLogger.instance.debug("$runtimeType ad requesting [start],status = $status, type is $type, source is $source, id is $adID");
-      } else if (status == 1) {
-        ASLogger.instance.debug("$runtimeType ad requesting [requesting] status = $status, type is $type, source is $source, id is $adID");
-      } else {
-        ASLogger.instance.debug("$runtimeType ad requesting [requested] status = $status, type is $type, source is $source, id is $adID");
-      }
+      final ad = _ads[i];
+      if (ad.status != 0) continue;
+      ad.status = 3; // 加载中，避免重复请求同一广告位。
+      unawaited(_loadAd(ad));
       tp_event_fire("ad_request", {
-        "ad_code_id": adID,
-        "ad_format": type,
-        "ad_source_client": source,
+        "ad_code_id": ad.ad_identifer,
+        "ad_format": ad.type,
+        "ad_source_client": ad.source,
       });
+    }
+  }
+
+  Future<void> _loadAd(TPPigAdModel ad) async {
+    final id = ad.ad_identifer;
+    try {
+      if (ad.source == 'cloudx') {
+        if (ad.type == 'interstitial') {
+          CloudX.loadInterstitial(adUnitId: id);
+        } else {
+          CloudX.loadRewarded(adUnitId: id);
+        }
+      } else if (ad.type == 'interstitial') {
+        await ATInterstitialManager.loadInterstitialAd(
+          placementID: id,
+          extraMap: {},
+        );
+      } else {
+        await ATRewardedManager.loadRewardedVideo(
+          placementID: id,
+          extraMap: {},
+        );
+      }
+    } catch (error) {
+      if (ad.status == 3) ad.status = 0;
+      ASLogger.instance.warning('Unable to load ad $id: $error');
     }
   }
 
   bool _prepareRequest() {
     if (_TPPigAdModel == null) {
-      ASLogger.instance.debug("$runtimeType request ad start,but ad model empty...");
+      ASLogger.instance.debug(
+        "$runtimeType request ad start,but ad model empty...",
+      );
       return false;
     }
 
     addAds(_TPPigAdModel!.iv);
     addAds(_TPPigAdModel!.rv);
     if (_ads.isEmpty) {
-      ASLogger.instance.debug("$runtimeType request ad start,but datasource model empty...");
+      ASLogger.instance.debug(
+        "$runtimeType request ad start,but datasource model empty...",
+      );
       return false;
     }
 
@@ -644,6 +668,7 @@ extension TPAdServiceExtension on TPPigAds {
           break;
       // interstitial show fail
         case InterstitialStatus.interstitialFailedToShow:
+          _adDidDisplayedError(value.placementID, value.requestMessage);
           break;
       // interstitial clicked
         case InterstitialStatus.interstitialAdDidClick:
@@ -694,7 +719,7 @@ extension TPAdServiceExtension on TPPigAds {
           adImpression(value.extraMap);
           _adDidDisplayed(
             adID: value.placementID,
-            ad_network: value.extraMap['network_name'],
+            ad_network: value.extraMap['network_name'] as String? ?? '',
           );
           break;
       // ad video start end
@@ -704,7 +729,7 @@ extension TPAdServiceExtension on TPPigAds {
         case RewardedStatus.rewardedVideoDidFailToPlay:
           _adDidDisplayedError(value.placementID, value.requestMessage);
           break;
-      // The rewarded is successful, it is recommended to issue the reward in this callback
+      // 本地奖励统一在广告关闭后发放。
         case RewardedStatus.rewardedVideoDidRewardSuccess:
           break;
       // ad video clicked
@@ -805,83 +830,71 @@ extension TPAdServiceExtension on TPPigAds {
     ATInterstitialResponse? toponInt,
     ATRewardResponse? toponReward,
     CloudXAd? cloudxAd,
-  }) async {
-    String adID = "";
-    double revenue = 0;
-    String networkName = "";
-    String sdk = "";
-    if (cloudxAd != null) {
-      adID = cloudxAd.adUnitId;
-      revenue = cloudxAd.revenue;
-      networkName = "cloudx";
-      sdk = "cloudx_sdk";
-    }
-    if (toponInt != null) {
-      sdk = "topon_sdk";
-      adID = toponInt.placementID;
-      revenue = toponInt.extraMap["publisher_revenue"] ?? 0;
-      networkName = "topon";
-      String intInfo = await ATInterstitialManager.getInterstitialValidAds(
-        placementID: adID,
-      );
-      try {
-        List<dynamic> infoMap = json.decode(intInfo);
-        if (infoMap.isNotEmpty) {
-          Map<String, dynamic> d = infoMap.first;
-          revenue = d["publisher_revenue"] ?? 0;
-        }
-      } catch (error) {
-        ASLogger.instance.debug("$runtimeType decode topon int info error $error");
-      }
-    }
-    if (toponReward != null) {
-      sdk = "topon_sdk";
-      adID = toponReward.placementID;
-      networkName = "topon";
-      String intInfo = await ATRewardedManager.getRewardedVideoValidAds(
-        placementID: adID,
-      );
-      try {
-        List<dynamic> infoMap = json.decode(intInfo);
-        if (infoMap.isNotEmpty) {
-          Map<String, dynamic> d = infoMap.first;
-          revenue = d["publisher_revenue"] ?? 0;
-        }
-      } catch (error) {
-        ASLogger.instance.debug("$runtimeType decode topon int info error $error");
-      }
-    }
-
-    if (adID.isEmpty) {
-      ASLogger.instance.debug("$runtimeType ad did loaded but id is empty id = $adID");
-      return;
-    }
-
-    int index = _ads.indexWhere((test) => test.ad_identifer == adID);
+  }) {
+    final adID =
+        cloudxAd?.adUnitId ?? toponInt?.placementID ?? toponReward?.placementID;
+    if (adID == null || adID.isEmpty) return;
+    final index = _ads.indexWhere((ad) => ad.ad_identifer == adID);
     if (index == -1) {
-      ASLogger.instance.debug("$runtimeType ad did loaded but cant find in ads data from id = $adID");
+      ASLogger.instance.debug(
+        "$runtimeType ad did loaded but cant find in ads data from id = $adID",
+      );
       return;
     }
 
-    _ads[index].status = 1;
-    _ads[index].ecpm = revenue;
-    _ads[index].networkName = networkName;
-    _ads[index].sdk = sdk;
-    ASLogger.instance.debug("$runtimeType ad did load success [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer} ecpm = ${_ads[index].ecpm} network = ${_ads[index].networkName}");
+    final ad = _ads[index];
+    if (ad.status == 2) return;
+    // 加载回调即标记可用，价格查询不影响启动页的缓存判断。
+    ad.status = 1;
+    ad.ecpm = cloudxAd?.revenue ??
+        _parseAdRevenue(toponInt?.extraMap['publisher_revenue']) ??
+        0.0;
+    ad.networkName = cloudxAd == null ? 'topon' : 'cloudx';
+    ad.sdk = '${ad.networkName}_sdk';
+    ASLogger.instance.debug(
+      "$runtimeType ad did load success [${ad.source}] type = ${ad.type} id = ${ad.ad_identifer} ecpm = ${ad.ecpm} network = ${ad.networkName}",
+    );
     tp_event_fire("nskdh_ad_return", {
-      "ad_code_id": _ads[index].ad_identifer,
-      "ad_format": _ads[index].type == "reward" ? "rv" : "int",
-      "ad_source_client": _ads[index].networkName,
+      "ad_code_id": ad.ad_identifer,
+      "ad_format": ad.getTypeToServer(),
+      "ad_source_client": ad.networkName,
       "nskdh_ad_request_time": Random().nextInt(4),
     });
+    if (cloudxAd == null) unawaited(_updateToponCacheRevenue(ad));
   }
+
+  Future<void> _updateToponCacheRevenue(TPPigAdModel ad) async {
+    final id = ad.ad_identifer;
+    try {
+      final request = ad.type == 'reward'
+          ? ATRewardedManager.getRewardedVideoValidAds(placementID: id)
+          : ATInterstitialManager.getInterstitialValidAds(placementID: id);
+      final cached = json.decode(
+        await request.timeout(const Duration(seconds: 1)),
+      );
+      if (ad.status == 1 && cached is List && cached.isNotEmpty) {
+        final first = cached.first;
+        if (first is Map) {
+          ad.ecpm = _parseAdRevenue(first['publisher_revenue']) ?? ad.ecpm;
+        }
+      }
+    } catch (error) {
+      ASLogger.instance.debug('Unable to read TopOn ad revenue $id: $error');
+    }
+  }
+
+  double? _parseAdRevenue(Object? value) =>
+      value is num ? value.toDouble() : double.tryParse(value?.toString() ?? '');
 
   void _adDidLoadFailed(String adID, String reason, String type) {
     int index = _ads.indexWhere((test) => test.ad_identifer == adID);
     if (index == -1) {
-      ASLogger.instance.debug("$runtimeType ad did load failed but cant find in ads data from id = $adID");
+      ASLogger.instance.debug(
+        "$runtimeType ad did load failed but cant find in ads data from id = $adID",
+      );
       return;
     }
+    if (_ads[index].status == 3) _ads[index].status = 0;
     tp_event_fire("nskdh_ad_return_fail", {
       "ad_code_id": quizAdPlaceID ?? "",
       "ad_format": _ads[index].getTypeToServer(),
@@ -903,13 +916,16 @@ extension TPAdServiceExtension on TPPigAds {
     // }
     int index = _ads.indexWhere((test) => test.ad_identifer == adID);
     if (index == -1) {
-      ASLogger.instance.debug("$runtimeType ad did display but cant find in ads data from id = $adID");
+      ASLogger.instance.debug(
+        "$runtimeType ad did display but cant find in ads data from id = $adID",
+      );
       tp_event_fire('nskdh_ad_show_suc_not_impression', {});
       return;
     }
-    _ads[index].status = 2;
-
-    _savedPlayAndCloseTime = DateTime.now();
+    final ad = _ads[index];
+    if (ad.status != 2 || _countedActiveImpression) return;
+    _countedActiveImpression = true;
+    await _dailyImpressions(increment: true);
     await TPLocalProvider.instance.updateint(
       TPLocalProvider.instance.tp_ad_show_indexName,
       TPLocalProvider.instance.tp_ad_show_index + 1,
@@ -924,7 +940,7 @@ extension TPAdServiceExtension on TPPigAds {
       TPLocalProvider.instance.tp_ad_show_number + 1,
     );
 
-    if (_ads[index].getTypeToServer() == "rv") {
+    if (ad.getTypeToServer() == "rv") {
       await TPLocalProvider.instance.updateint(
         TPLocalProvider.instance.tp_ad_reawrd_all_numberName,
         TPLocalProvider.instance.tp_ad_reawrd_all_number + 1,
@@ -939,8 +955,12 @@ extension TPAdServiceExtension on TPPigAds {
           TPLocalProvider.instance.tp_ad_short_show_number + 1,
         );
         // 大于等于次数被风控
-        ASLogger.instance.debug('TPFKManger().fkModel.behavior.ad_short_show.value=${TPFKManger().fkModel.behavior.ad_short_show.value}');
-        ASLogger.instance.debug('WUUserHelpers().wu_ad_short_show_number=${TPLocalProvider.instance.tp_ad_short_show_number}');
+        ASLogger.instance.debug(
+          'TPFKManger().fkModel.behavior.ad_short_show.value=${TPFKManger().fkModel.behavior.ad_short_show.value}',
+        );
+        ASLogger.instance.debug(
+          'WUUserHelpers().wu_ad_short_show_number=${TPLocalProvider.instance.tp_ad_short_show_number}',
+        );
         if (TPFKManger().fkModel.behavior.ad_short_show.value <=
             TPLocalProvider.instance.tp_ad_short_show_number) {
           tp_event_fire('risk_chance', {'risk_from': 'ad_short_show'});
@@ -952,25 +972,30 @@ extension TPAdServiceExtension on TPPigAds {
       }
     }
 
-    ASLogger.instance.debug("$runtimeType ad did display success [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer}");
+    ASLogger.instance.debug(
+      "$runtimeType ad did display success [${ad.source}] type = ${ad.type} id = ${ad.ad_identifer}",
+    );
 
     adShowed();
   }
 
-  Future<void> _adDidHidden({required String adId}) async {
+  void _adDidHidden({required String adId}) {
     // if (TPLocalProvider.instance.tp_bg_music){
     //   TPAudioUtils().playBGM();
     // }
-    is_showAd = false;
-    // 保存上次关闭广告时间仅限激励
-    _savedTime = DateTime.now();
     int index = _ads.indexWhere((test) => test.ad_identifer == adId);
     if (index == -1) {
-      ASLogger.instance.debug("$runtimeType ad did hidden but cant find in ads data from id = $adId");
+      ASLogger.instance.debug(
+        "$runtimeType ad did hidden but cant find in ads data from id = $adId",
+      );
       return;
     }
+    final ad = _ads[index];
+    if (ad.status != 2) return;
+    is_showAd = false;
+    _savedTime = DateTime.now();
     ASLogger.instance.debug("$runtimeType ad did hidden success id = $adId");
-    _ads[index].status = 0;
+    ad.status = 0;
     tp_event_fire("nskdh_ad_imp_close", {
       "ad_pos_id": quizAdPlaceID ?? "none",
       "msg": "impsus",
@@ -978,55 +1003,48 @@ extension TPAdServiceExtension on TPPigAds {
       "ad_code_id": _ads[index].ad_identifer,
     });
 
-    if (_ads[index].getTypeToServer() == "rv") {
-      // 判断播发到关闭播放间隔小于20s
-      int secondsDiff = DateTime.now()
-          .difference(_savedPlayAndCloseTime!)
-          .inSeconds;
-      if (secondsDiff < TPFKManger().fkModel.behavior.ad_short_close.duration &&
-          _savedPlayAndCloseTime != null) {
-        // 添加次数
-        await TPLocalProvider.instance.updateint(
-          TPLocalProvider.instance.tp_ad_short_close_numberName,
-          TPLocalProvider.instance.tp_ad_short_close_number + 1,
-        );
-        // 大于等于次数被风控
-        if (TPFKManger().fkModel.behavior.ad_short_close.value <=
-            TPLocalProvider.instance.tp_ad_short_close_number) {
-          tp_event_fire('risk_chance', {'risk_from': 'ad_short_close'});
-          await TPLocalProvider.instance.updateBool(
-            TPLocalProvider.instance.tp_fk_ad_short_closeName,
-            true,
-          );
-        }
-      }
-    }
-
-    onAdClosed?.call(true);
+    final callback = onAdClosed;
     resetHandler();
-
-    _requestAd(defaultIndex: [index]);
+    try {
+      callback?.call(true);
+    } finally {
+      _requestAd(defaultIndex: [index]);
+    }
   }
 
   Future<void> _adDidDisplayedError(String adID, String errorString) async {
     int index = _ads.indexWhere((test) => test.ad_identifer == adID);
 
     if (index == -1) {
-      ASLogger.instance.debug("$runtimeType ad did display error but cant find in ads data from id = $adID");
+      ASLogger.instance.debug(
+        "$runtimeType ad did display error but cant find in ads data from id = $adID",
+      );
       return;
     }
+    if (_ads[index].status != 2) return;
     _ads[index].status = 0;
-    ASLogger.instance.debug("$runtimeType ad did display error [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer}");
+    is_showAd = false;
+    ASLogger.instance.debug(
+      "$runtimeType ad did display error [${_ads[index].source}] type = ${_ads[index].type} id = ${_ads[index].ad_identifer}",
+    );
 
     tp_event_fire("nskdh_ad_impression_fail", {
       "ad_pos_id": quizAdPlaceID ?? "",
       "reason": errorString,
     });
 
-    onAdClosed?.call(false);
-    resetHandler();
-
-    _requestAd(defaultIndex: [index]);
+    final callback = onAdClosed;
+    final reportProblem = _onDisplayFailed;
+    try {
+      await reportProblem?.call();
+    } finally {
+      resetHandler();
+      try {
+        callback?.call(false);
+      } finally {
+        _requestAd(defaultIndex: [index]);
+      }
+    }
   }
 
   bool findTag(List<TPAdUnitModel> data, String adID) {
@@ -1041,12 +1059,10 @@ extension TPAdServiceExtension on TPPigAds {
   }
 
   void resetHandler() {
-    if (onAdClosed != null) {
-      onAdClosed = null;
-    }
-    if (quizAdPlaceID != null) {
-      quizAdPlaceID = null;
-    }
+    onAdClosed = null;
+    _onDisplayFailed = null;
+    _countedActiveImpression = false;
+    quizAdPlaceID = null;
   }
 
   bool someAdIsShowing() {
@@ -1055,18 +1071,9 @@ extension TPAdServiceExtension on TPPigAds {
 }
 
 class TPNetworkUtils {
-  /// 检查当前是否有网络连接（移动数据或Wi-Fi）
+  /// 检查当前设备是否有可用的网络连接方式。
   static Future<bool> isConnected() async {
-    // 获取当前网络状态
-    final connectivityResult = await (Connectivity().checkConnectivity());
-
-    // 判断是否有网络连接
-    if (connectivityResult == ConnectivityResult.mobile ||
-        connectivityResult == ConnectivityResult.wifi) {
-      return true; // 有移动数据或Wi-Fi连接
-    }
-
-    return false; // 无网络连接
+    return await Connectivity().checkConnectivity() != ConnectivityResult.none;
   }
 
   /// 监听网络状态变化

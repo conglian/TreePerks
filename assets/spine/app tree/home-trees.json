@@ -1,0 +1,83 @@
+{
+  "skeleton": {"spine": "4.2.43", "width": 720, "height": 1280},
+  "bones": [{"name": "root"}],
+  "slots": [
+    {"name": "tree", "bone": "root", "attachment": "canopy"},
+    {"name": "gold-top", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-upper-left", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-upper-right", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-middle-left", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-middle-right", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-lower-left", "bone": "root", "attachment": "apple", "color": "ffffff00"},
+    {"name": "gold-lower-right", "bone": "root", "attachment": "apple", "color": "ffffff00"}
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "tree": {
+          "canopy": {
+            "path": "frame_",
+            "width": 720,
+            "height": 1280,
+            "sequence": {"count": 60, "start": 1, "digits": 3, "setupIndex": 9}
+          }
+        },
+        "gold-top": {"apple": {"path": "gold-apple", "x": 16, "y": 254, "width": 94, "height": 102}},
+        "gold-upper-left": {"apple": {"path": "gold-apple", "x": -155, "y": 161, "width": 94, "height": 102}},
+        "gold-upper-right": {"apple": {"path": "gold-apple", "x": 212, "y": 124, "width": 82, "height": 89}},
+        "gold-middle-left": {"apple": {"path": "gold-apple", "x": -35, "y": 84, "width": 91, "height": 99}},
+        "gold-middle-right": {"apple": {"path": "gold-apple", "x": 89, "y": 40, "width": 94, "height": 102}},
+        "gold-lower-left": {"apple": {"path": "gold-apple", "x": -154, "y": -42, "width": 92, "height": 100}},
+        "gold-lower-right": {"apple": {"path": "gold-apple", "x": 200, "y": -49, "width": 85, "height": 92}}
+      }
+    }
+  ],
+  "animations": {
+    "cash": {
+      "bones": {"root": {"scale": [
+        {"x": 1, "y": 1}, {"time": 0.267, "x": 1, "y": 0.9},
+        {"time": 0.515, "x": 1.07, "y": 1}, {"time": 2, "x": 1, "y": 1}
+      ]}},
+      "attachments": {"default": {"tree": {"canopy": {"sequence": [
+        {"index": 0},
+        {"time": 0.48, "mode": "once", "index": 0, "delay": 0.04},
+        {"time": 0.77, "index": 7},
+        {"time": 1.2, "mode": "onceReverse", "index": 52, "delay": 0.045},
+        {"time": 1.52, "index": 0}
+      ]}}}}
+    },
+    "redApple": {
+      "bones": {"root": {"scale": [
+        {"x": 1, "y": 1}, {"time": 0.267, "x": 1, "y": 0.9},
+        {"time": 0.515, "x": 1.07, "y": 1}, {"time": 2, "x": 1, "y": 1}
+      ]}},
+      "attachments": {"default": {"tree": {"canopy": {"sequence": [
+        {"mode": "once", "index": 36, "delay": 0.0333333},
+        {"time": 0.95, "mode": "onceReverse", "index": 0, "delay": 0.016},
+        {"time": 1.53, "mode": "once", "index": 23, "delay": 0.0333333},
+        {"time": 1.97, "index": 36}
+      ]}}}}
+    },
+    "goldApple": {
+      "bones": {"root": {"scale": [
+        {"x": 1, "y": 1}, {"time": 0.267, "x": 1, "y": 0.9},
+        {"time": 0.515, "x": 1.07, "y": 1}, {"time": 2, "x": 1, "y": 1}
+      ]}},
+      "attachments": {"default": {"tree": {"canopy": {"sequence": [
+        {"mode": "once", "index": 9, "delay": 0.04},
+        {"time": 0.69, "mode": "onceReverse", "index": 33, "delay": 0.04},
+        {"time": 1.38, "index": 9}
+      ]}}}},
+      "slots": {
+        "gold-top": {"alpha": [{"value": 1}, {"time": 0.55, "value": 1}, {"time": 0.92, "value": 0}, {"time": 1.29, "value": 0}, {"time": 1.63, "value": 1}]},
+        "gold-upper-left": {"alpha": [{"value": 1}, {"time": 0.58, "value": 1}, {"time": 0.95, "value": 0}, {"time": 1.25, "value": 0}, {"time": 1.62, "value": 1}]},
+        "gold-upper-right": {"alpha": [{"value": 1}, {"time": 0.61, "value": 1}, {"time": 0.98, "value": 0}, {"time": 1.32, "value": 0}, {"time": 1.69, "value": 1}]},
+        "gold-middle-left": {"alpha": [{"value": 1}, {"time": 0.62, "value": 1}, {"time": 1, "value": 0}, {"time": 1.34, "value": 0}, {"time": 1.71, "value": 1}]},
+        "gold-middle-right": {"alpha": [{"value": 1}, {"time": 0.64, "value": 1}, {"time": 1.02, "value": 0}, {"time": 1.36, "value": 0}, {"time": 1.73, "value": 1}]},
+        "gold-lower-left": {"alpha": [{"value": 1}, {"time": 0.67, "value": 1}, {"time": 1.04, "value": 0}, {"time": 1.38, "value": 0}, {"time": 1.75, "value": 1}]},
+        "gold-lower-right": {"alpha": [{"value": 1}, {"time": 0.69, "value": 1}, {"time": 1.06, "value": 0}, {"time": 1.4, "value": 0}, {"time": 1.77, "value": 1}]}
+      }
+    }
+  }
+}

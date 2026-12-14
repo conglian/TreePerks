@@ -1,14 +1,12 @@
 import 'package:flutter/animation.dart';
-import 'package:flutter/foundation.dart';
 
 /// Shared launch timing; accessibility animation settings must not shorten it.
 class TPLaunchController extends AnimationController {
-  static const debugDuration = Duration(seconds: 3);
-  static const releaseDuration = Duration(seconds: 12);
+  static const countdownDuration = Duration(seconds: 10);
 
-  TPLaunchController({required super.vsync, bool isDebug = kDebugMode})
+  TPLaunchController({required super.vsync})
     : super(
-        duration: isDebug ? debugDuration : releaseDuration,
+        duration: countdownDuration,
         animationBehavior: AnimationBehavior.preserve,
       );
 }

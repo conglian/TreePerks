@@ -20,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // import '../TPModel/TPAdModel.dart';
 import '../TPModel/TPFkModel.dart';
 import '../TPModel/TPNumberModel.dart';
+import 'TPAdManger.dart';
 import 'TPTBAEventTool.dart';
 import 'TPToponChannel.dart';
 
@@ -44,15 +45,52 @@ class TPSDKHelpers {
 
   static const _toponBridge = MethodChannel('com.treeperks.growthrecord/topon');
   static const _toponChannelKey = 'tp_topon_channel';
-  static const _adjustAppToken = String.fromEnvironment('TP_ADJUST_APP_TOKEN');
+  static const _adjustAppToken = String.fromEnvironment(
+    'TP_ADJUST_APP_TOKEN',
+    defaultValue: 'x2qo4b7mpiio',
+  );
   static const _attributionTimeout = Duration(seconds: 2);
   static const _initializationTimeout = Duration(seconds: 10);
 
   Future<void>? _sdkInitialization;
+  final _readyAdSources = <String>{};
+  bool _preloadLaunchInterstitial = false;
+  bool _preloadHomeAds = false;
   TPToponChannel? _toponChannel;
   bool _toponChannelUpdatesEnabled = false;
 
-  Future<void> initSDK() => _sdkInitialization ??= _initAdSdks();
+  Future<void> initSDK({bool preloadLaunchInterstitial = false}) {
+    _preloadLaunchInterstitial = preloadLaunchInterstitial;
+    for (final source in _readyAdSources) {
+      TPPigAds().preloadForLaunch(
+        source,
+        interstitial: preloadLaunchInterstitial,
+      );
+    }
+    return _sdkInitialization ??= _initAdSdks();
+  }
+
+  void _adSdkReady(String source) {
+    _readyAdSources.add(source);
+    TPPigAds().preloadForLaunch(
+      source,
+      interstitial: _preloadLaunchInterstitial,
+    );
+    if (_preloadHomeAds) {
+      TPPigAds().preloadForLaunch(
+        source,
+        interstitial: !_preloadLaunchInterstitial,
+      );
+    }
+  }
+
+  void prepareHomeAds() {
+    _preloadHomeAds = true;
+    for (final source in _readyAdSources) {
+      TPPigAds().preloadForLaunch(source, interstitial: false);
+      TPPigAds().preloadForLaunch(source, interstitial: true);
+    }
+  }
 
   Future<void> _initAdSdks() async {
     final adjustReady = _initAdjustSDK();
@@ -70,6 +108,7 @@ class TPSDKHelpers {
         appKey: 'tqKtgGIx1grs72bae8xfR',
       ).timeout(_initializationTimeout);
       if (result.success) {
+        _adSdkReady('cloudx');
         _reportAdInitialization('cloudx', sj_cloudx_start);
         ASLogger.instance.info('CloudX initialized');
       } else {
@@ -107,6 +146,7 @@ class TPSDKHelpers {
             'channel': channel.name,
           })
           .timeout(_initializationTimeout);
+      _adSdkReady('topon');
       _reportAdInitialization('topon', sj_topon_start);
       ASLogger.instance.info('TopOn initialized');
     } catch (error) {

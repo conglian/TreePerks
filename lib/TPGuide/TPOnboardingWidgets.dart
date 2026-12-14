@@ -113,15 +113,13 @@ class TPOnboardingGuideMask extends StatelessWidget {
     const tree = Rect.fromLTWH(89, 208, 198, 201);
     const bonus = Rect.fromLTWH(10, 265, 66, 63);
     const quizBoard = Rect.fromLTWH(8, 263, 360, 462);
-    const milestones = Rect.fromLTWH(13, 197, 349, 54);
-    const firstMilestone = Rect.fromLTWH(44, 195, 74, 77);
-    const die = Rect.fromLTWH(119, 351, 136, 136);
-    const quiz = Rect.fromLTWH(274, 179, 66, 65);
-    final (Rect, String)? action = switch (step) {
-      6 => (bonus, 'First bonus'),
-      12 => (firstMilestone, 'Quiz milestone'),
-      13 => (die, 'Dice bonus'),
-      16 => (quiz.inflate(5), 'Open Quiz'),
+    const milestones = Rect.fromLTWH(11, 195, 353, 72);
+    const wheel = Rect.fromLTWH(112, 343, 149, 151);
+    final fullScreenAction = switch (step) {
+      7 => 'Continue to first reward',
+      11 => 'Continue verification preview',
+      15 => 'Open Lucky Dice',
+      16 => 'Spin the bonus wheel',
       _ => null,
     };
     final (Rect, String)? pointer = switch (step) {
@@ -129,12 +127,8 @@ class TPOnboardingGuideMask extends StatelessWidget {
         const Rect.fromLTWH(37, 309, 57.37, 51.04),
         'assets/image/onboarding/06_10/tp_onboarding_06_tap_hand.png',
       ),
-      12 => (
+      15 => (
         const Rect.fromLTWH(61, 227, 57.37, 51.04),
-        'assets/image/onboarding/11_16/hand.png',
-      ),
-      16 => (
-        const Rect.fromLTWH(302, 217, 57.37, 51.04),
         'assets/image/onboarding/11_16/hand.png',
       ),
       _ => null,
@@ -144,10 +138,9 @@ class TPOnboardingGuideMask extends StatelessWidget {
       6 => [(bonus, 29.0)],
       7 => [(balance, 12.0), (tree, 46.0)],
       8 => [(balance, 12.0)],
-      9 => [(quizBoard, 24.0)],
-      12 => [(milestones, 22.0)],
-      13 => [(die, 68.0)],
-      16 => [(balance, 12.0), (quiz, 28.0)],
+      9 || 14 => [(quizBoard, 24.0)],
+      15 => [(milestones, 22.0)],
+      16 => [(wheel, 72.0)],
       _ => <(Rect, double)>[],
     };
     final padding = MediaQuery.paddingOf(context);
@@ -168,7 +161,7 @@ class TPOnboardingGuideMask extends StatelessWidget {
         );
 
         final viewport = Offset.zero & constraints.biggest;
-        final interactive = step == 9
+        final interactive = step == 9 || step == 14
             ? map(quizBoard).intersect(
                 Rect.fromLTRB(
                   viewport.left,
@@ -193,19 +186,23 @@ class TPOnboardingGuideMask extends StatelessWidget {
                 interactive: interactive,
               ),
             ),
-            if (step == 16)
+            if (fullScreenAction case final label?)
               Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  excludeFromSemantics: true,
-                  onTap: onNext,
-                ),
-              ),
-            if (action case (final rect, final label))
-              Positioned.fromRect(
-                rect: map(rect),
                 child: Semantics(
                   label: label,
+                  button: true,
+                  child: GestureDetector(
+                    key: ValueKey('tp-onboarding-next-$step'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onNext,
+                  ),
+                ),
+              ),
+            if (step == 6)
+              Positioned.fromRect(
+                rect: map(bonus),
+                child: Semantics(
+                  label: 'First bonus',
                   button: true,
                   child: GestureDetector(
                     key: ValueKey('tp-onboarding-next-$step'),

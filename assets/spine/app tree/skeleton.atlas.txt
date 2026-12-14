@@ -206,3 +206,10 @@ rotate:90
 frame_060
 bounds:757,459,237,256
 offsets:9,103,259,461
+
+gold-apple.png
+size:112,105
+filter:Linear,Linear
+pma:false
+gold-apple
+bounds:0,0,112,105

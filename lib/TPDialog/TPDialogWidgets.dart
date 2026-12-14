@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../TPTool/TPImg.dart';
 import '../TPTool/TPText.dart';
 
 /// 弹窗与设计稿使用同一坐标系，按可用空间等比缩放。
@@ -10,11 +11,18 @@ class TPDialogStage extends StatelessWidget {
     super.key,
     required this.children,
     this.alignment = Alignment.center,
-  });
+  }) : builder = null;
+
+  const TPDialogStage.builder({
+    super.key,
+    required this.builder,
+    this.alignment = Alignment.center,
+  }) : children = const [];
 
   static const designSize = Size(375, 812);
 
   final List<Widget> children;
+  final List<Widget> Function(Rect stageBounds)? builder;
   final Alignment alignment;
 
   @override
@@ -38,15 +46,27 @@ class TPDialogStage extends StatelessWidget {
           );
           if (scale <= 0) return const SizedBox.shrink();
 
+          final size = designSize * scale;
+          final origin = alignment
+              .alongOffset(
+                Offset(
+                  constraints.maxWidth - size.width,
+                  constraints.maxHeight - size.height,
+                ),
+              )
+              .translate(media.viewPadding.left, 0);
           return Align(
             alignment: alignment,
             child: SizedBox(
-              width: designSize.width * scale,
-              height: designSize.height * scale,
+              width: size.width,
+              height: size.height,
               child: FittedBox(
                 child: SizedBox.fromSize(
                   size: designSize,
-                  child: Stack(fit: StackFit.expand, children: children),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: builder?.call(origin & size) ?? children,
+                  ),
                 ),
               ),
             ),
@@ -181,7 +201,51 @@ class TPDialogTapHint extends StatelessWidget {
   }
 }
 
-enum TPDialogButtonStyle { blue, green, orange }
+enum TPDialogButtonStyle { blue, glossyBlue, green, orange }
+
+class TPAdBadge extends StatelessWidget {
+  const TPAdBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 22,
+    height: 21,
+    child: Stack(
+      children: [
+        const TPImg(
+          name: 'assets/image/home/tp_home_ad.png',
+          width: 22,
+          height: 21,
+        ),
+        Positioned(
+          left: 1,
+          right: 1,
+          bottom: 1,
+          height: 12,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.white, width: 0.6),
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(3),
+              ),
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFF28B1E3), Color(0xFF00FFE5)],
+              ),
+            ),
+            child: const TPText(
+              text: 'AD',
+              size: 10,
+              color: Color(0xFF153842),
+              weight: FontWeight.w900,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 /// 弹窗确认按钮。具体视觉由所属画板的主题色决定。
 class TPDialogButton extends StatelessWidget {
@@ -200,12 +264,19 @@ class TPDialogButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final glossy = style == TPDialogButtonStyle.glossyBlue;
     final (top, middle, bottom, edge) = switch (style) {
       TPDialogButtonStyle.blue => (
         const Color(0xFF88DDFF),
         const Color(0xFF247CF5),
         const Color(0xFF015CF4),
         const Color(0xFF45DFFF),
+      ),
+      TPDialogButtonStyle.glossyBlue => (
+        const Color(0xFF27A3FD),
+        const Color(0xFF1772FC),
+        const Color(0xFF27A3FD),
+        const Color(0xFF82A2FF),
       ),
       TPDialogButtonStyle.green => (
         const Color(0xFF9AEF35),
@@ -221,6 +292,17 @@ class TPDialogButton extends StatelessWidget {
       ),
     };
     final radius = BorderRadius.circular(32);
+    final caption = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      child: Center(
+        child: TPText(
+          text: label,
+          size: labelSize,
+          color: Colors.white,
+          weight: FontWeight.w800,
+        ),
+      ),
+    );
     return Semantics(
       button: true,
       child: Material(
@@ -230,8 +312,13 @@ class TPDialogButton extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [top, middle, bottom],
-              stops: const [0, .46, 1],
+              colors: [
+                top,
+                middle,
+                bottom,
+                if (glossy) const Color(0xFF00F2FF),
+              ],
+              stops: glossy ? const [0, .74, .93, 1] : const [0, .46, 1],
             ),
             borderRadius: radius,
             border: Border.all(color: edge, width: 2),
@@ -239,17 +326,31 @@ class TPDialogButton extends StatelessWidget {
           child: InkWell(
             borderRadius: radius,
             onTap: onPressed,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9),
-              child: Center(
-                child: TPText(
-                  text: label,
-                  size: labelSize,
-                  color: Colors.white,
-                  weight: FontWeight.w800,
-                ),
-              ),
-            ),
+            child: glossy
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const Positioned(
+                        left: 5,
+                        right: 5,
+                        top: 3,
+                        bottom: 3,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.all(Radius.circular(30)),
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Color(0xFFE7F1FF), Color(0x00FFFAD5)],
+                              stops: [0, .408],
+                            ),
+                          ),
+                        ),
+                      ),
+                      caption,
+                    ],
+                  )
+                : caption,
           ),
         ),
       ),

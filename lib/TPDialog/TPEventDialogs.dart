@@ -2,8 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPFonts.dart';
+import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPLocalProvider.dart';
+import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPText.dart';
 import 'TPDialogWidgets.dart';
 
@@ -60,7 +64,7 @@ enum TPEventDialogKind {
 /// 收款弹层展示的支付平台。
 enum TPEventPaymentMethod { paypal, cashApp }
 
-/// 运营活动的独立视图，金额仅用于画板展示，操作交给调用方。
+/// 运营活动的独立视图，操作交给调用方。
 class TPEventDialog extends StatelessWidget {
   const TPEventDialog({
     super.key,
@@ -256,16 +260,13 @@ class TPEventDialog extends StatelessWidget {
         ],
         TPEventDialogKind.redAppleMilestone ||
         TPEventDialogKind.goldenAppleMilestone => [
-          _tpEventAt(
-            0,
-            143,
-            375,
-            568,
-            _TPAppleMilestone(
-              isGolden: kind == TPEventDialogKind.goldenAppleMilestone,
-              onContinue: onClose,
-            ),
-            effect: TPDialogEffect.pop,
+          _tpAppleRewardPanel(
+            stage: kind == TPEventDialogKind.goldenAppleMilestone
+                ? TPHomeStage.goldApple
+                : TPHomeStage.redApple,
+            amount: 0,
+            collected: TPLocalProvider.instance.tp_pig_level_index,
+            onContinue: onClose,
           ),
         ],
         TPEventDialogKind.leaderboardEarnings => [
@@ -1163,11 +1164,13 @@ class _TPWithdrawalProgress extends StatelessWidget {
           202,
           286,
           48,
-          const _TPEventText(
-            r'$ 500',
-            40,
-            Color(0xFF00CE4D),
-            weight: FontWeight.w900,
+          const TPDollarBalance(
+            align: TextAlign.center,
+            style: TextStyle(
+              fontSize: 40,
+              color: Color(0xFF00CE4D),
+              fontWeight: FontWeight.w900,
+            ),
           ),
         ),
         _tpEventAt(36, 258, 30, 126, const _TPProgressMilestones()),
@@ -1189,12 +1192,14 @@ class _TPWithdrawalProgress extends StatelessWidget {
           304,
           249,
           35,
-          const _TPEventText(
-            r'Just $xxx away from payout!',
-            18,
-            Color(0xFFFD6025),
-            weight: FontWeight.w700,
-            align: TextAlign.left,
+          TPDollarBalance.builder(
+            builder: (context, balance) => _TPEventText(
+              'Just ${TPPaymentConfig.money(math.max(0, TPPaymentConfig.firstWithdrawalAmount - balance))} away from payout!',
+              18,
+              const Color(0xFFFD6025),
+              weight: FontWeight.w700,
+              align: TextAlign.left,
+            ),
           ),
         ),
         _tpEventAt(
@@ -1587,7 +1592,14 @@ class _TPRedeemApple extends StatelessWidget {
           116,
           243,
           51,
-          const _TPEventText(r'$ 500', 48, _tpGreen, weight: FontWeight.w900),
+          const TPDollarBalance(
+            align: TextAlign.center,
+            style: TextStyle(
+              fontSize: 48,
+              color: _tpGreen,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
         ),
         _tpEventAt(
           24,
@@ -1825,15 +1837,126 @@ class _TPAlmostThere extends StatelessWidget {
   }
 }
 
-class _TPAppleMilestone extends StatelessWidget {
-  const _TPAppleMilestone({required this.isGolden, required this.onContinue});
+/// 红苹果和金苹果共用获得样式，苹果行展示本次奖励，底部文案读取累计进度。
+class TPAppleRewardDialog extends StatelessWidget {
+  const TPAppleRewardDialog({
+    super.key,
+    required this.stage,
+    required this.amount,
+    required this.collected,
+    required this.onContinue,
+    this.onClose,
+    this.requiresAd = false,
+  }) : assert(stage == TPHomeStage.redApple || stage == TPHomeStage.goldApple);
+
+  final TPHomeStage stage;
+  final double amount;
+  final double collected;
+  final VoidCallback onContinue;
+  final VoidCallback? onClose;
+  final bool requiresAd;
+
+  @override
+  Widget build(BuildContext context) => TPDialogStage(
+    children: [
+      _tpAppleRewardPanel(
+        stage: stage,
+        amount: amount,
+        collected: collected,
+        onContinue: onContinue,
+        requiresAd: requiresAd,
+      ),
+      if (onClose case final close?)
+        _tpEventAt(311, 89, 44, 44, TPDialogCloseButton(onPressed: close)),
+    ],
+  );
+}
+
+Widget _tpAppleRewardPanel({
+  required TPHomeStage stage,
+  required double amount,
+  required double collected,
+  required VoidCallback onContinue,
+  bool requiresAd = false,
+}) {
+  final isGolden = stage == TPHomeStage.goldApple;
+  final goal = isGolden
+      ? TPHomeProgress.goldAppleGoal
+      : TPHomeProgress.redAppleGoal;
+  final count = collected.isFinite ? collected.clamp(0, goal).toDouble() : 0.0;
+  return _tpEventAt(
+    0,
+    143,
+    375,
+    568,
+    _TPAppleMilestone(
+      isGolden: isGolden,
+      amount: amount,
+      collected: count,
+      goal: goal,
+      onContinue: onContinue,
+      requiresAd: requiresAd,
+    ),
+    effect: TPDialogEffect.pop,
+  );
+}
+
+String _tpAppleQuantity(double amount) =>
+    amount.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+
+class _TPAppleMilestone extends StatefulWidget {
+  const _TPAppleMilestone({
+    required this.isGolden,
+    required this.amount,
+    required this.collected,
+    required this.goal,
+    required this.onContinue,
+    required this.requiresAd,
+  });
 
   final bool isGolden;
+  final double amount;
+  final double collected;
+  final int goal;
   final VoidCallback onContinue;
+  final bool requiresAd;
+
+  @override
+  State<_TPAppleMilestone> createState() => _TPAppleMilestoneState();
+}
+
+class _TPAppleMilestoneState extends State<_TPAppleMilestone>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _idleMotion = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 9),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _idleMotion.value = 0;
+    } else if (!_idleMotion.isAnimating) {
+      _idleMotion.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _idleMotion.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final isGolden = widget.isGolden;
+    final amount = widget.amount;
+    final goal = widget.goal;
     final art = isGolden ? 'gold_apple' : 'red_apple';
+    final appleColor = isGolden ? 'Golden' : 'Red';
+    final remaining = goal - widget.collected;
+    final appleLabel = remaining == 1 ? 'Apple' : 'Apples';
     const gold = Color(0xFFFFCC00);
     const outline = Shadow(
       color: Color(0xFF822000),
@@ -1847,7 +1970,14 @@ class _TPAppleMilestone extends StatelessWidget {
           84,
           272,
           272,
-          const Opacity(opacity: .78, child: _TPEventImage('apple_rays')),
+          RotationTransition(
+            key: const ValueKey('tp-apple-reward-rays-rotation'),
+            turns: _idleMotion,
+            child: const Opacity(
+              opacity: .78,
+              child: _TPEventImage('apple_rays'),
+            ),
+          ),
           effect: TPDialogEffect.fade,
         ),
         _tpEventAt(
@@ -1855,7 +1985,19 @@ class _TPAppleMilestone extends StatelessWidget {
           isGolden ? 155 : 172,
           isGolden ? 125 : 96,
           isGolden ? 123 : 98,
-          _TPEventImage(art),
+          AnimatedBuilder(
+            animation: _idleMotion,
+            child: _TPEventImage(art),
+            builder: (context, child) {
+              // The apple breathes three times per full turn of the rays.
+              final phase = _idleMotion.value * 3 * 2 * math.pi;
+              return Transform.scale(
+                key: const ValueKey('tp-apple-reward-hero-scale'),
+                scale: 1 + .03 * (1 - math.cos(phase)),
+                child: child,
+              );
+            },
+          ),
           effect: TPDialogEffect.celebration,
           delay: const Duration(milliseconds: 130),
         ),
@@ -1921,10 +2063,10 @@ class _TPAppleMilestone extends StatelessWidget {
           281,
           157,
           53,
-          const _TPEventText(
-            'x3',
+          _TPEventText(
+            'x${_tpAppleQuantity(amount)}',
             48,
-            Color(0xFFEEFF00),
+            const Color(0xFFEEFF00),
             weight: FontWeight.w900,
           ),
         ),
@@ -1935,39 +2077,66 @@ class _TPAppleMilestone extends StatelessWidget {
           190,
           CustomPaint(painter: _TPAppleMilestoneTray(isGolden)),
         ),
-        for (var index = 0; index < 5; index++)
-          _tpEventAt(
-            24 + index * 69,
-            387,
-            53,
-            53,
-            _TPAppleToken(art: index < 3 ? art : 'grey_apple'),
-            effect: TPDialogEffect.pop,
-            delay: Duration(milliseconds: 200 + index * 75),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 387,
+          height: 53,
+          child: Semantics(
+            label: '$appleColor apples in this reward',
+            value: _tpAppleQuantity(amount),
+            child: Stack(
+              children: [
+                for (var index = 0; index < 5; index++)
+                  _tpEventAt(
+                    24 + index * 69,
+                    0,
+                    53,
+                    53,
+                    _TPAppleProgressSlot(
+                      key: ValueKey('tp-apple-reward-slot-$index'),
+                      index: index,
+                      art: art,
+                      fill: (amount - index).clamp(0.0, 1.0).toDouble(),
+                      isGolden: isGolden,
+                    ),
+                    effect: TPDialogEffect.pop,
+                    delay: Duration(milliseconds: 200 + index * 50),
+                  ),
+              ],
+            ),
           ),
-        if (isGolden)
+        ),
+        if (remaining > 0 || !isGolden)
           _tpEventAt(
             26,
             461,
             323,
             29,
-            const _TPEventRichText(
-              color: Color(0xFFFFFDD3),
+            _TPEventRichText(
+              color: const Color(0xFFFFFDD3),
               weight: FontWeight.w600,
               children: [
-                TextSpan(text: 'Just '),
-                TextSpan(
-                  text: '2',
-                  style: TextStyle(
-                    color: Color(0xFFFF4221),
-                    fontWeight: FontWeight.bold,
+                if (remaining == 0)
+                  TextSpan(text: 'All $goal Red Apples Collected')
+                else ...[
+                  const TextSpan(text: 'Just '),
+                  TextSpan(
+                    text: _tpAppleQuantity(remaining),
+                    style: const TextStyle(
+                      color: Color(0xFFFF4221),
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                ),
-                TextSpan(text: ' Golden Apple To Cash Out '),
-                TextSpan(
-                  text: r'$XX',
-                  style: TextStyle(color: Color(0xFF3FFF3C)),
-                ),
+                  TextSpan(text: ' $appleColor $appleLabel To Cash Out '),
+                  TextSpan(
+                    text: TPPaymentConfig.money(
+                      TPPaymentConfig.firstWithdrawalAmount,
+                      decimals: 0,
+                    ),
+                    style: const TextStyle(color: Color(0xFF3FFF3C)),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1976,15 +2145,113 @@ class _TPAppleMilestone extends StatelessWidget {
           511,
           237,
           57,
-          TPDialogButton(
-            key: const ValueKey('tp-event-milestone-continue'),
-            label: 'Continue',
-            onPressed: onContinue,
+          Semantics(
+            hint: widget.requiresAd ? 'Plays a rewarded ad' : null,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                TPDialogButton(
+                  key: const ValueKey('tp-event-milestone-continue'),
+                  label: 'Continue',
+                  style: TPDialogButtonStyle.glossyBlue,
+                  onPressed: widget.onContinue,
+                ),
+                if (widget.requiresAd)
+                  const Positioned(
+                    top: 4,
+                    right: 12,
+                    child: IgnorePointer(
+                      child: ExcludeSemantics(child: TPAdBadge()),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ],
     );
   }
+}
+
+class _TPAppleProgressSlot extends StatelessWidget {
+  const _TPAppleProgressSlot({
+    super.key,
+    required this.index,
+    required this.art,
+    required this.fill,
+    required this.isGolden,
+  });
+
+  final int index;
+  final String art;
+  final double fill;
+  final bool isGolden;
+
+  @override
+  Widget build(BuildContext context) {
+    final apple = Transform.scale(
+      scale: isGolden ? 1.34 : 1,
+      child: _TPEventImage(art),
+    );
+    if (fill >= 1) return apple;
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
+      children: [
+        ColorFiltered(
+          colorFilter: const ColorFilter.matrix([
+            .2126,
+            .7152,
+            .0722,
+            0,
+            0,
+            .2126,
+            .7152,
+            .0722,
+            0,
+            0,
+            .2126,
+            .7152,
+            .0722,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+          ]),
+          child: apple,
+        ),
+        if (fill > 0)
+          ClipRect(
+            key: ValueKey('tp-apple-reward-fill-$index'),
+            clipper: _TPAppleProgressClipper(fill, isGolden ? .06 : .034),
+            child: apple,
+          ),
+      ],
+    );
+  }
+}
+
+class _TPAppleProgressClipper extends CustomClipper<Rect> {
+  const _TPAppleProgressClipper(this.fill, this.horizontalInset);
+
+  final double fill;
+  // Ignore the asset's transparent sides so the visible fruit fills proportionally.
+  final double horizontalInset;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(
+    0,
+    0,
+    size.width * (horizontalInset + (1 - 2 * horizontalInset) * fill),
+    size.height,
+  );
+
+  @override
+  bool shouldReclip(_TPAppleProgressClipper oldClipper) =>
+      oldClipper.fill != fill || oldClipper.horizontalInset != horizontalInset;
 }
 
 class _TPAppleToken extends StatelessWidget {

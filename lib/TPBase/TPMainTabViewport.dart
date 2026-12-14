@@ -11,11 +11,13 @@ class TPMainTabViewport extends StatelessWidget {
     required this.child,
     this.backgroundColor,
     this.scrollKey,
+    this.controller,
   });
 
   final Widget child;
   final Color? backgroundColor;
   final Key? scrollKey;
+  final ScrollController? controller;
 
   @override
   Widget build(BuildContext context) {
@@ -24,6 +26,7 @@ class TPMainTabViewport extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
           key: scrollKey,
+          controller: controller,
           primary: false,
           child: Center(
             child: SizedBox(

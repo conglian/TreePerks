@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../TPTool/TPFonts.dart';
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPInstallPlayerId.dart';
+import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
 import 'TPOnboardingWidgets.dart';
@@ -13,6 +16,7 @@ const _tpIntroBlue = Color(0xFF0B49B5);
 const _tpIntroInk = Color(0xFF000000);
 const _tpIntroGreen = Color(0xFF1D9C04);
 const _tpIntroRevealStagger = 650;
+const _tpIntroComparisonAmount = r'$100';
 
 class TPOnboardingSteps01To05 extends StatelessWidget {
   const TPOnboardingSteps01To05({
@@ -546,7 +550,7 @@ class _TPIntroBalance extends StatelessWidget {
           width: 178,
           height: 42,
           child: TPText(
-            text: r'$999.75',
+            text: _tpIntroComparisonAmount,
             size: 36,
             color: Colors.white,
             weight: FontWeight.w700,
@@ -558,13 +562,7 @@ class _TPIntroBalance extends StatelessWidget {
           top: 111,
           width: 167,
           height: 21,
-          child: TPText(
-            text: 'ID：6666666666666666',
-            size: 12,
-            color: Color(0xFFF9F9F9),
-            weight: FontWeight.w400,
-            align: TextAlign.start,
-          ),
+          child: TPPlayerIdLabel(),
         ),
       ],
     );
@@ -740,7 +738,7 @@ class _TPIntroOurCard extends StatelessWidget {
             distance: 3,
             scale: .025,
             rotation: .035,
-            child: _TPIntroImage('our_card'),
+            child: _TPIntroPayPalCard(),
           ),
         ),
         const Positioned(
@@ -756,6 +754,94 @@ class _TPIntroOurCard extends StatelessWidget {
             weight: FontWeight.w400,
             align: TextAlign.start,
             maxLines: 3,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TPIntroPayPalCard extends StatelessWidget {
+  const _TPIntroPayPalCard();
+
+  @override
+  Widget build(BuildContext context) {
+    const cardCorners = BorderRadius.all(Radius.circular(8));
+    return Stack(
+      children: [
+        Positioned(
+          left: 8,
+          top: 13,
+          width: 106,
+          height: 49,
+          child: Transform.rotate(
+            angle: .24,
+            child: const DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0xFF2FB650),
+                borderRadius: cardCorners,
+              ),
+            ),
+          ),
+        ),
+        const Positioned(
+          left: 0,
+          top: 15,
+          width: 110,
+          height: 62,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: cardCorners,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0035E3), Color(0xFF0644F9)],
+              ),
+            ),
+          ),
+        ),
+        const Positioned(
+          left: 7,
+          top: 23,
+          width: 66,
+          height: 19,
+          child: TPImg(name: 'assets/image/cash/tp_cash_paypal_selected.png'),
+        ),
+        const Positioned(
+          left: 7,
+          top: 48,
+          width: 65,
+          height: 23,
+          child: TPText(
+            text: _tpIntroComparisonAmount,
+            size: 20,
+            color: Colors.white,
+            weight: FontWeight.w700,
+            align: TextAlign.start,
+          ),
+        ),
+        const Positioned(
+          left: 78,
+          top: 52,
+          width: 16,
+          height: 16,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Color(0xFFE83731),
+            ),
+          ),
+        ),
+        const Positioned(
+          left: 88,
+          top: 52,
+          width: 16,
+          height: 16,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Color(0xFFFFEE43),
+            ),
           ),
         ),
       ],
@@ -1072,7 +1158,10 @@ class _TPIntroWithdrawalAmount extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TweenAnimationBuilder<int>(
-      tween: IntTween(begin: 0, end: 500),
+      tween: IntTween(
+        begin: 0,
+        end: TPPaymentConfig.firstWithdrawalAmount.toInt(),
+      ),
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 580),
@@ -1088,7 +1177,7 @@ class _TPIntroWithdrawalAmount extends StatelessWidget {
           ),
           children: [
             const TextSpan(text: r'$', style: TextStyle(fontSize: 24)),
-            TextSpan(text: ' $amount'),
+            TextSpan(text: '$amount'),
           ],
         ),
       ),
@@ -1096,10 +1185,34 @@ class _TPIntroWithdrawalAmount extends StatelessWidget {
   }
 }
 
-class _TPIntroCoach extends StatelessWidget {
+class _TPIntroCoach extends StatefulWidget {
   const _TPIntroCoach({required this.onNext});
 
   final VoidCallback onNext;
+
+  @override
+  State<_TPIntroCoach> createState() => _TPIntroCoachState();
+}
+
+class _TPIntroCoachState extends State<_TPIntroCoach> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 5), _next);
+  }
+
+  void _next() {
+    _timer.cancel();
+    widget.onNext();
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1137,7 +1250,11 @@ class _TPIntroCoach extends StatelessWidget {
           height: 232,
           child: _TPIntroEntrance(
             delay: _tpIntroRevealStagger,
-            child: _TPIntroCoachCard(onNext: onNext),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _next,
+              child: _TPIntroCoachCard(onNext: _next),
+            ),
           ),
         ),
       ],
@@ -1167,7 +1284,6 @@ class _TPIntroBulletinLaneState extends State<_TPIntroBulletinLane>
     with SingleTickerProviderStateMixin {
   static const _pillWidth = 311.0;
   static const _travel = 480.0;
-  static const _amounts = [100, 120, 150, 200];
   static const _characters =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   static final _random = math.Random();
@@ -1186,8 +1302,8 @@ class _TPIntroBulletinLaneState extends State<_TPIntroBulletinLane>
       (_) => _characters[_random.nextInt(_characters.length)],
     ).join();
     return (
-      player: 'Player_$suffix',
-      amount: _amounts[_random.nextInt(_amounts.length)],
+      player: 'Player_${suffix.substring(0, 2)}***${suffix[5]}',
+      amount: 30 + _random.nextInt(71),
     );
   }
 

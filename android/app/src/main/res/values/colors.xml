@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the background of TPLaunchPage before its artwork is drawn. -->
+    <color name="tp_launch_background">#104118</color>
+</resources>

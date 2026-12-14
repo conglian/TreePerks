@@ -1,12 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'TPBase/TPLaunchPage.dart';
 import 'TPGuide/TPOnboardingFlow.dart';
 import 'TPTool/TPAppKeys.dart';
 import 'TPTool/TPFonts.dart';
-import 'TPTool/TPLogger.dart';
 
 void main() {
   runApp(const TPApp());
@@ -16,27 +14,6 @@ class TPApp extends StatelessWidget {
   const TPApp({super.key});
 
   static const _homeRoute = '/home';
-  static const _privacyPolicyUrl = String.fromEnvironment('TP_PRIVACY_URL');
-  static const _userAgreementUrl = String.fromEnvironment('TP_AGREEMENT_URL');
-
-  static VoidCallback? _openLegalPage(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
-
-    return () async {
-      try {
-        if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          ASLogger.instance.warning('Unable to open TreePerks legal page');
-        }
-      } catch (error, stackTrace) {
-        ASLogger.instance.error(
-          'Unable to open TreePerks legal page',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-    };
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +27,11 @@ class TPApp extends StatelessWidget {
         fontFamily: TPFonts.family,
         colorScheme: .fromSeed(seedColor: Colors.deepPurple),
       ),
-      routes: {if (showLaunchPage) _homeRoute: (_) => const TPOnboardingFlow()},
+      routes: {
+        if (showLaunchPage)
+          _homeRoute: (_) =>
+              const TPOnboardingFlow(repeatAfterCompletion: false),
+      },
       home: showLaunchPage
           ? TPLaunchPage(
               onCompleted: () {
@@ -58,8 +39,6 @@ class TPApp extends StatelessWidget {
                   _homeRoute,
                 );
               },
-              onPrivacyPolicy: _openLegalPage(_privacyPolicyUrl),
-              onUserAgreement: _openLegalPage(_userAgreementUrl),
             )
           : const TPDemoHomePage(title: 'Flutter Demo Home Page'),
     );

@@ -24,7 +24,7 @@ class _TPLaunchLayer {
   final double phase;
 }
 
-/// The individual Figma layers share a single clock across both launch states.
+/// The individual Figma layers share a single clock for the launch animation.
 class TPLaunchArtwork extends StatefulWidget {
   const TPLaunchArtwork({super.key});
 

@@ -96,21 +96,21 @@ class TPFKManger {
     if (prefs.getBool('tp_fk_ad_short_show') == true) {
       return true;
     }
-    // RV 从播放到收到关闭回调时间小于20s，3次以上
-    if (prefs.getBool('tp_fk_ad_short_close') == true) {
-      return true;
-    }
+    final savedLifetimeBalance = prefs.get('tp_dolas_old_number');
+    final lifetimeBalance = savedLifetimeBalance is num
+        ? savedLifetimeBalance
+        : 0;
     // //现金金额达到提现门槛,视频数少于3次
     if ((prefs.getInt('tp_ad_all_number') ?? 0) <
             fkModel.behavior.wrong_deem_ad_less &&
-        (prefs.getInt('tp_dolas_old_number') ?? 0) >= 1000) {
+        lifetimeBalance >= 1000) {
       tp_event_fire('risk_chance', {'risk_from': 'wrong_deem_ad_less'});
       return true;
     }
     // 用户观看90次RV(不包含插屏)，未到提现门槛
     if ((prefs.getInt('tp_ad_reawrd_all_number') ?? 0) >=
             fkModel.behavior.wrong_deem_ad_more &&
-        (prefs.getInt('tp_dolas_old_number') ?? 0) < 1000) {
+        lifetimeBalance < 1000) {
       tp_event_fire('risk_chance', {'risk_from': 'wrong_deem_ad_more'});
       return true;
     }

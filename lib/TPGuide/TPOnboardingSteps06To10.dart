@@ -3,9 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../TPDialog/TPQuizDialogs.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
+import 'TPOnboardingManager.dart';
 import 'TPOnboardingWidgets.dart';
 
 const _tpMidAssets = 'assets/image/onboarding/06_10';
@@ -16,20 +18,43 @@ class TPOnboardingSteps06To10 extends StatelessWidget {
     super.key,
     required this.step,
     required this.onNext,
+    this.firstAdPrize,
+    this.firstRewardDeadline,
+    this.quizPrize,
+    this.onClaimQuizPrize,
+    this.onSkipFirstAd,
   });
 
   final int step;
   final VoidCallback onNext;
+  final double? firstAdPrize;
+  final DateTime? firstRewardDeadline;
+  final double? quizPrize;
+  final VoidCallback? onClaimQuizPrize;
+  final VoidCallback? onSkipFirstAd;
 
   @override
   Widget build(BuildContext context) {
     return switch (step) {
-      6 => const _TPOnboardingBonusGuide(),
-      7 => _TPOnboardingSponsorReward(onNext: onNext),
-      8 => _TPOnboardingFirstReward(onNext: onNext),
+      6 => _TPOnboardingBonusGuide(onSkip: onSkipFirstAd),
+      7 =>
+        firstAdPrize == 0
+            ? const _TPOnboardingNoAdReward()
+            : _TPOnboardingSponsorReward(prize: firstAdPrize),
+      8 => _TPOnboardingFirstReward(
+        onNext: onNext,
+        prize: firstAdPrize,
+        deadline: firstRewardDeadline,
+      ),
       9 => const _TPOnboardingWithdrawalQuiz(),
-      10 => _TPOnboardingScanPreview(onNext: onNext),
-      _ => throw ArgumentError.value(step, 'step', 'Expected steps 06–10'),
+      10 => TPQuizDialog(
+        kind: TPQuizDialogKind.rewards,
+        onClose: onClaimQuizPrize ?? onNext,
+        onClaim: onClaimQuizPrize ?? onNext,
+        rewardAmount: quizPrize ?? 0,
+      ),
+      11 => _TPOnboardingScanPreview(onNext: onNext),
+      _ => throw ArgumentError.value(step, 'step', 'Expected steps 06–11'),
     };
   }
 }
@@ -137,7 +162,54 @@ class _TPOnboardingGuideCard extends StatelessWidget {
 }
 
 class _TPOnboardingBonusGuide extends StatelessWidget {
-  const _TPOnboardingBonusGuide();
+  const _TPOnboardingBonusGuide({required this.onSkip});
+
+  final VoidCallback? onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const Positioned(
+          left: 22,
+          right: 23,
+          top: 369,
+          height: 172,
+          child: IgnorePointer(
+            child: _TPOnboardingGuideCard(
+              title: 'Claim Your First Bonus',
+              paragraphs: [
+                'Your first reward from advertisers is here.\nTap to claim it now!',
+              ],
+            ),
+          ),
+        ),
+        if (onSkip case final skip?)
+          Positioned(
+            left: 108,
+            right: 108,
+            top: 553,
+            height: 48,
+            child: TextButton(
+              key: const ValueKey('tp-onboarding-skip-ad'),
+              onPressed: skip,
+              style: TextButton.styleFrom(
+                backgroundColor: const Color(0xFFF2F3F8),
+                foregroundColor: const Color(0xFF3414D4),
+              ),
+              child: const Text('Skip Ad'),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+const _tpRewardFlightMilliseconds = 1500;
+
+class _TPOnboardingNoAdReward extends StatelessWidget {
+  const _TPOnboardingNoAdReward();
 
   @override
   Widget build(BuildContext context) {
@@ -148,13 +220,11 @@ class _TPOnboardingBonusGuide extends StatelessWidget {
           Positioned(
             left: 22,
             right: 23,
-            top: 369,
+            top: 431,
             height: 172,
             child: _TPOnboardingGuideCard(
-              title: 'Claim Your First Bonus',
-              paragraphs: [
-                'Your first reward from advertisers is here.\nTap to claim it now!',
-              ],
+              title: 'No Ad Reward Added',
+              paragraphs: ['Tap anywhere to continue.'],
             ),
           ),
         ],
@@ -163,12 +233,10 @@ class _TPOnboardingBonusGuide extends StatelessWidget {
   }
 }
 
-const _tpRewardFlightMilliseconds = 1500;
-
 class _TPOnboardingSponsorReward extends StatefulWidget {
-  const _TPOnboardingSponsorReward({required this.onNext});
+  const _TPOnboardingSponsorReward({required this.prize});
 
-  final VoidCallback onNext;
+  final double? prize;
 
   @override
   State<_TPOnboardingSponsorReward> createState() =>
@@ -190,16 +258,7 @@ class _TPOnboardingSponsorRewardState extends State<_TPOnboardingSponsorReward>
       vsync: this,
       duration: const Duration(milliseconds: _tpRewardFlightMilliseconds),
       animationBehavior: AnimationBehavior.preserve,
-    );
-    _flight
-      ..addListener(_onFlightTick)
-      ..forward();
-  }
-
-  void _onFlightTick() {
-    if (_flight.value < _flight.upperBound) return;
-    _flight.removeListener(_onFlightTick);
-    widget.onNext();
+    )..forward();
   }
 
   @override
@@ -230,21 +289,26 @@ class _TPOnboardingSponsorRewardState extends State<_TPOnboardingSponsorReward>
                     rect: _cashBounds,
                     child: const TPImg(name: '$_tpHomeAssets/tp_home_cash.png'),
                   ),
-                  const Positioned(
+                  Positioned(
                     left: 102,
                     top: 102,
                     width: 126,
                     height: 49,
                     child: TPFitText(
                       span: TextSpan(
-                        style: TextStyle(
+                        style: const TextStyle(
                           color: Color(0xFF1D9C04),
                           fontWeight: FontWeight.w900,
                           fontSize: 40,
                         ),
                         children: [
-                          TextSpan(text: r'$', style: TextStyle(fontSize: 24)),
-                          TextSpan(text: ' 500'),
+                          const TextSpan(
+                            text: r'$',
+                            style: TextStyle(fontSize: 24),
+                          ),
+                          TextSpan(
+                            text: widget.prize?.toStringAsFixed(2) ?? '—',
+                          ),
                         ],
                       ),
                       align: TextAlign.center,
@@ -352,12 +416,20 @@ class _TPOnboardingRewardFlight extends StatelessWidget {
 }
 
 class _TPOnboardingFirstReward extends StatelessWidget {
-  const _TPOnboardingFirstReward({required this.onNext});
+  const _TPOnboardingFirstReward({
+    required this.onNext,
+    required this.prize,
+    required this.deadline,
+  });
 
   final VoidCallback onNext;
+  final double? prize;
+  final DateTime? deadline;
 
   @override
   Widget build(BuildContext context) {
+    final noReward = prize == 0;
+    final actionLabel = noReward ? 'Continue to Quiz' : 'Click To Redeem';
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -451,36 +523,39 @@ class _TPOnboardingFirstReward extends StatelessWidget {
             ),
           ),
         ),
-        const Positioned(
+        Positioned(
           left: 36,
           right: 36,
           top: 374,
           height: 28,
           child: TPText(
-            text: 'Your First Reward Is In!',
+            text: noReward
+                ? 'Your Withdrawal Goal'
+                : 'Your First Reward Is In!',
             size: 22,
             color: Color(0xFF023D21),
             weight: FontWeight.w600,
           ),
         ),
-        const Positioned(
-          left: 37,
-          right: 37,
-          top: 412,
-          height: 62,
-          child: TPText(
-            text: r'+ $500',
-            size: 48,
-            color: Color(0xFF08944E),
-            weight: FontWeight.w900,
+        if (prize case final amount? when amount > 0)
+          Positioned(
+            left: 37,
+            right: 37,
+            top: 412,
+            height: 62,
+            child: TPText(
+              text: '+ \$${amount.toStringAsFixed(2)}',
+              size: 48,
+              color: const Color(0xFF08944E),
+              weight: FontWeight.w900,
+            ),
           ),
-        ),
-        const Positioned(
+        Positioned(
           left: 37,
           top: 491,
           width: 301,
           height: 53,
-          child: _TPOnboardingRewardEstimate(),
+          child: _TPOnboardingRewardEstimate(deadline: deadline),
         ),
         Positioned(
           left: 68,
@@ -489,12 +564,12 @@ class _TPOnboardingFirstReward extends StatelessWidget {
           height: 55,
           child: _TPOnboardingMidAction(
             key: const ValueKey('tp-onboarding-next-8'),
-            label: 'Click To Redeem',
+            label: actionLabel,
             onTap: onNext,
-            child: const TPOnboardingArtMotion(
+            child: TPOnboardingArtMotion(
               distance: 0,
               scale: .02,
-              child: _TPOnboardingRedeemButton(),
+              child: _TPOnboardingRedeemButton(label: actionLabel),
             ),
           ),
         ),
@@ -503,11 +578,51 @@ class _TPOnboardingFirstReward extends StatelessWidget {
   }
 }
 
-class _TPOnboardingRewardEstimate extends StatelessWidget {
-  const _TPOnboardingRewardEstimate();
+class _TPOnboardingRewardEstimate extends StatefulWidget {
+  const _TPOnboardingRewardEstimate({required this.deadline});
+
+  final DateTime? deadline;
+
+  @override
+  State<_TPOnboardingRewardEstimate> createState() =>
+      _TPOnboardingRewardEstimateState();
+}
+
+class _TPOnboardingRewardEstimateState
+    extends State<_TPOnboardingRewardEstimate> {
+  late final _deadline =
+      widget.deadline ??
+      DateTime.now().add(TPOnboardingManager.firstRewardEstimateDuration);
+  late final Timer _timer;
+
+  int get _remainingSeconds => math.max(
+    0,
+    (_deadline.difference(DateTime.now()).inMilliseconds + 999) ~/ 1000,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_remainingSeconds == 0) timer.cancel();
+      setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final seconds = _remainingSeconds;
+    final remaining = [
+      seconds ~/ 3600,
+      seconds ~/ 60 % 60,
+      seconds % 60,
+    ].map((part) => part.toString().padLeft(2, '0')).join(':');
     return DecoratedBox(
       decoration: BoxDecoration(
         color: const Color(0xFFEBFBE2),
@@ -551,18 +666,18 @@ class _TPOnboardingRewardEstimate extends StatelessWidget {
                 border: Border.all(color: const Color(0xFF0FAE5E)),
                 borderRadius: BorderRadius.circular(48),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  TPImg(
+                  const TPImg(
                     name: '$_tpMidAssets/tp_onboarding_08_reward_clock.png',
                     size: 14,
                   ),
-                  SizedBox(width: 5),
+                  const SizedBox(width: 5),
                   SizedBox(
                     width: 57,
                     child: TPText(
-                      text: '24:36:56',
+                      text: remaining,
                       size: 14,
                       color: Colors.white,
                       weight: FontWeight.w600,
@@ -579,7 +694,9 @@ class _TPOnboardingRewardEstimate extends StatelessWidget {
 }
 
 class _TPOnboardingRedeemButton extends StatelessWidget {
-  const _TPOnboardingRedeemButton();
+  const _TPOnboardingRedeemButton({required this.label});
+
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -595,11 +712,11 @@ class _TPOnboardingRedeemButton extends StatelessWidget {
           stops: [0, .74, 1],
         ),
       ),
-      child: const ClipRRect(
+      child: ClipRRect(
         borderRadius: shape,
         child: Stack(
           children: [
-            Positioned(
+            const Positioned(
               left: 5,
               right: 3,
               top: 3,
@@ -616,7 +733,7 @@ class _TPOnboardingRedeemButton extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
+            const Positioned(
               left: 2,
               right: 2,
               bottom: 1,
@@ -633,7 +750,7 @@ class _TPOnboardingRedeemButton extends StatelessWidget {
             ),
             Positioned.fill(
               child: TPText(
-                text: 'Click To Redeem',
+                text: label,
                 size: 22,
                 color: Colors.white,
                 weight: FontWeight.w800,
@@ -821,7 +938,7 @@ class _TPOnboardingWithdrawalQuiz extends StatelessWidget {
               title: 'Unlock Withdrawal Access',
               paragraphs: [
                 "Advertisers need a quick check to confirm you're real.",
-                'Pass 3 easy questions and move closer to cashing out!',
+                'Answer 2 introductory questions to move closer to cashing out!',
               ],
             ),
           ),
@@ -831,54 +948,67 @@ class _TPOnboardingWithdrawalQuiz extends StatelessWidget {
   }
 }
 
-class _TPOnboardingScanPreview extends StatelessWidget {
+class _TPOnboardingScanPreview extends StatefulWidget {
   const _TPOnboardingScanPreview({required this.onNext});
 
   final VoidCallback onNext;
 
   @override
+  State<_TPOnboardingScanPreview> createState() =>
+      _TPOnboardingScanPreviewState();
+}
+
+class _TPOnboardingScanPreviewState extends State<_TPOnboardingScanPreview> {
+  late final Timer _advanceTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _advanceTimer = Timer(const Duration(seconds: 4), () => widget.onNext());
+  }
+
+  @override
+  void dispose() {
+    _advanceTimer.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return _TPOnboardingInterlude(
-      duration: const Duration(seconds: 4),
-      onNext: onNext,
-      builder: (context, advance) => Stack(
+    return IgnorePointer(
+      child: Stack(
         fit: StackFit.expand,
         children: [
-          Positioned(
+          const Positioned(
             left: 68,
             top: 191,
             width: 238,
             height: 238.5,
-            child: _TPOnboardingMidAction(
-              key: const ValueKey('tp-onboarding-next-10'),
-              label: 'Continue verification preview',
-              onTap: advance,
-              child: const Stack(
-                alignment: Alignment.center,
-                children: [
-                  Positioned.fill(
-                    child: _TPOnboardingRotateAsset(
-                      period: Duration(milliseconds: 2100),
-                      child: TPImg(
-                        name: '$_tpMidAssets/tp_onboarding_10_scan_rings.png',
-                      ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: _TPOnboardingRotateAsset(
+                    period: Duration(milliseconds: 2100),
+                    child: TPImg(
+                      name: '$_tpMidAssets/tp_onboarding_10_scan_rings.png',
                     ),
                   ),
-                  Positioned(
-                    top: 44,
-                    left: 74,
-                    width: 90,
-                    height: 150,
-                    child: TPOnboardingArtMotion(
-                      distance: 2,
-                      scale: .02,
-                      child: TPImg(
-                        name: '$_tpMidAssets/tp_onboarding_10_scan_phone.png',
-                      ),
+                ),
+                Positioned(
+                  top: 44,
+                  left: 74,
+                  width: 90,
+                  height: 150,
+                  child: TPOnboardingArtMotion(
+                    distance: 2,
+                    scale: .02,
+                    child: TPImg(
+                      name: '$_tpMidAssets/tp_onboarding_10_scan_phone.png',
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           for (final (index, (label, iconOffset, icon)) in const [
@@ -995,46 +1125,4 @@ class _TPOnboardingRotateAssetState extends State<_TPOnboardingRotateAsset>
   Widget build(BuildContext context) {
     return RotationTransition(turns: _turns, child: widget.child);
   }
-}
-
-class _TPOnboardingInterlude extends StatefulWidget {
-  const _TPOnboardingInterlude({
-    required this.duration,
-    required this.onNext,
-    required this.builder,
-  });
-
-  final Duration duration;
-  final VoidCallback onNext;
-  final Widget Function(BuildContext context, VoidCallback advance) builder;
-
-  @override
-  State<_TPOnboardingInterlude> createState() => _TPOnboardingInterludeState();
-}
-
-class _TPOnboardingInterludeState extends State<_TPOnboardingInterlude> {
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(widget.duration, _advance);
-  }
-
-  void _advance() {
-    final timer = _timer;
-    if (timer == null) return;
-    timer.cancel();
-    _timer = null;
-    widget.onNext();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.builder(context, _advance);
 }

@@ -321,6 +321,44 @@ class TPLocalProvider extends ChangeNotifier {
 
   String get quiz_consoleName => 'quiz_console';
 
+  double _readDollarBalance(SharedPreferences preferences) {
+    final value = preferences.get(tp_dolas_numberName);
+    return value is num && value.isFinite ? value.toDouble() : 0.0;
+  }
+
+  void restoreDollarBalance(SharedPreferences preferences) {
+    final balance = _readDollarBalance(preferences);
+    if (tp_dolas_number == balance) return;
+    tp_dolas_number = balance;
+    notifyListeners();
+  }
+
+  /// 在启动页读取树等级，让首页首次显示时就使用对应的动画。
+  void restoreTreeLevel(SharedPreferences preferences) {
+    final level = preferences.getInt(tp_pig_levelName) ?? 0;
+    final apples = preferences.get(tp_pig_level_indexName);
+    final collected = apples is num && apples.isFinite ? apples.toDouble() : 0.0;
+    final withdrawing = preferences.getBool(tp_tx_ing_statusName) ?? false;
+    if (tp_pig_level == level &&
+        tp_pig_level_index == collected &&
+        tp_tx_ing_status == withdrawing) {
+      return;
+    }
+    tp_pig_level = level;
+    tp_pig_level_index = collected;
+    tp_tx_ing_status = withdrawing;
+    notifyListeners();
+  }
+
+  void restorePaymentSelection(SharedPreferences preferences) {
+    final payment = TPPaymentConfig.paymentIndex(
+      preferences.getInt(tp_account_seled_indexName) ?? 0,
+    );
+    if (payment == tp_account_seled_index) return;
+    tp_account_seled_index = payment;
+    notifyListeners();
+  }
+
   // 3. 初始化：从本地存储加载数据（组件初始化时调用）
   Future<void> init() async {
     await (_triggerInitialization ??= _trigger.init());
@@ -336,7 +374,7 @@ class TPLocalProvider extends ChangeNotifier {
     tp_box_index = prefs.getInt('tp_box_index') ?? 0;
     tp_tx_quiz_index = prefs.getInt('tp_tx_quiz_index') ?? 0;
     tp_wheel_number = prefs.getInt('tp_wheel_number') ?? 0;
-    tp_pig_level = prefs.getInt('tp_pig_level') ?? 0;
+    tp_pig_level = prefs.getInt(tp_pig_levelName) ?? 0;
     tp_pig_level_index = prefs.getDouble('tp_pig_level_index') ?? 0.0;
     add_olduser_point = prefs.getDouble('add_olduser_point') ?? 0.03;
     tp_tx_card_index = prefs.getInt('tp_tx_card_index') ?? 0;
@@ -417,7 +455,7 @@ class TPLocalProvider extends ChangeNotifier {
     tp_tx_ing_status = prefs.getBool('tp_tx_ing_status') ?? false;
     tp_ad_reawrd_all_number = prefs.getInt('tp_ad_reawrd_all_number') ?? 0;
     tp_ad_all_number = prefs.getInt('tp_ad_all_number') ?? 0;
-    tp_dolas_number = prefs.getDouble('tp_dolas_number') ?? 0.00;
+    tp_dolas_number = _readDollarBalance(prefs);
     tp_dolas_old_number = prefs.getDouble('tp_dolas_old_number') ?? 0.0;
     tp_ad_show_index = prefs.getInt('tp_ad_show_index') ?? 0;
     tp_Level_number = prefs.getInt('tp_Level_number') ?? 1;

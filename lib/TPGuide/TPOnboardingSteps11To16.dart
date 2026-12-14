@@ -1,9 +1,9 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:intl/intl.dart';
 
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPFonts.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPResponsive.dart';
@@ -16,54 +16,31 @@ class TPOnboardingSteps11To16 extends StatelessWidget {
     super.key,
     required this.step,
     required this.onNext,
+    required this.unlockPlayerCount,
   });
 
   final int step;
   final VoidCallback onNext;
+  final int unlockPlayerCount;
 
   @override
   Widget build(BuildContext context) => switch (step) {
-    11 => _TPAdvertiserStep(onNext: onNext),
-    12 => const _TPQuizBonusStep(),
-    13 => const _TPDiceBonusStep(),
-    14 => _TPWithdrawalNoticeStep(onNext: onNext),
-    15 => _TPRewardStep(onNext: onNext),
-    16 => _TPQuizInviteStep(onClose: onNext),
-    _ => throw ArgumentError.value(step, 'step', 'Expected steps 11–16'),
+    12 => _TPAdvertiserStep(onNext: onNext),
+    13 => _TPWithdrawalNoticeStep(
+      onNext: onNext,
+      playerCount: unlockPlayerCount,
+    ),
+    14 => const _TPWithdrawalQuizExplanation(),
+    15 => const _TPQuizBonusStep(),
+    16 => const _TPDiceBonusStep(),
+    _ => throw ArgumentError.value(step, 'step', 'Expected steps 12–16'),
   };
 }
 
-class _TPAdvertiserStep extends StatefulWidget {
+class _TPAdvertiserStep extends StatelessWidget {
   const _TPAdvertiserStep({required this.onNext});
 
   final VoidCallback onNext;
-
-  @override
-  State<_TPAdvertiserStep> createState() => _TPAdvertiserStepState();
-}
-
-class _TPAdvertiserStepState extends State<_TPAdvertiserStep> {
-  late final Timer _advanceTimer;
-  bool _advanced = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _advanceTimer = Timer(const Duration(milliseconds: 3600), _advance);
-  }
-
-  void _advance() {
-    if (_advanced) return;
-    _advanced = true;
-    _advanceTimer.cancel();
-    widget.onNext();
-  }
-
-  @override
-  void dispose() {
-    _advanceTimer.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,9 +53,9 @@ class _TPAdvertiserStepState extends State<_TPAdvertiserStep> {
           right: 0,
           height: 245,
           child: _TPTapTarget(
-            key: const ValueKey('tp-onboarding-next-11'),
+            key: const ValueKey('tp-onboarding-next-12'),
             label: 'Continue',
-            onTap: _advance,
+            onTap: onNext,
             child: const _TPAdvertiserBanner(),
           ),
         ),
@@ -271,28 +248,55 @@ class _TPBannerPattern extends CustomPainter {
   bool shouldRepaint(covariant _TPBannerPattern oldDelegate) => false;
 }
 
+class _TPWithdrawalQuizExplanation extends StatelessWidget {
+  const _TPWithdrawalQuizExplanation();
+
+  @override
+  Widget build(BuildContext context) {
+    return const IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: 22,
+            right: 23,
+            top: 43,
+            height: 176,
+            child: _TPBonusMessage(
+              title: 'Withdrawal Access Unlocked',
+              description: TextSpan(
+                text:
+                    r'Keep answering questions to reach your $100 withdrawal goal.',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _TPQuizBonusStep extends StatelessWidget {
   const _TPQuizBonusStep();
 
   @override
   Widget build(BuildContext context) {
-    return const Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned(
-          left: 22,
-          top: 292,
-          width: 330,
-          height: 172,
-          child: _TPBonusMessage(
-            title: 'More ways to earn money Just for you.',
-            description: TextSpan(
-              text:
-                  'Use your 🎲 to unlock extra progress and reach your cashout faster.',
+    return const IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: 22,
+            top: 292,
+            width: 330,
+            height: 172,
+            child: _TPBonusMessage(
+              title: 'Earn a die for every 3 correct answers',
+              description: TextSpan(text: 'Tap anywhere to try Lucky Dice.'),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -302,38 +306,24 @@ class _TPDiceBonusStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned(
-          left: 22,
-          top: 532,
-          width: 330,
-          height: 152,
-          child: _TPBonusMessage(
-            title: 'Extra bonus activated.',
-            description: TextSpan(
-              children: [
-                TextSpan(text: 'Collect '),
-                TextSpan(
-                  text: '3',
-                  style: TextStyle(fontWeight: FontWeight.w500),
-                ),
-                TextSpan(text: ' times to earn '),
-                TextSpan(
-                  text: '1',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFFF8C00),
-                  ),
-                ),
-                TextSpan(text: ' spin.'),
-              ],
+    return const IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: 22,
+            top: 532,
+            width: 330,
+            height: 152,
+            child: _TPBonusMessage(
+              title: 'Bonus wheel unlocked',
+              description: TextSpan(
+                text: 'You collected 3 wheel symbols. Tap anywhere to spin.',
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -431,9 +421,13 @@ class _TPBonusMessage extends StatelessWidget {
 }
 
 class _TPWithdrawalNoticeStep extends StatelessWidget {
-  const _TPWithdrawalNoticeStep({required this.onNext});
+  const _TPWithdrawalNoticeStep({
+    required this.onNext,
+    required this.playerCount,
+  });
 
   final VoidCallback onNext;
+  final int playerCount;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -539,27 +533,29 @@ class _TPWithdrawalNoticeStep extends StatelessWidget {
                   ),
                 ),
               ),
-              const Positioned(
+              Positioned(
                 left: 41,
                 right: 30,
                 top: 394,
                 child: Text.rich(
                   TextSpan(
                     children: [
-                      TextSpan(
+                      const TextSpan(
                         text:
                             'Keep going!\nAnswer a few more quizzes correctly.\nPass ',
                       ),
                       TextSpan(
-                        text: '2,367',
-                        style: TextStyle(
+                        text: NumberFormat.decimalPattern(
+                          'en_US',
+                        ).format(playerCount),
+                        style: const TextStyle(
                           color: Color(0xFF0B53FE),
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      TextSpan(text: ' users and get '),
-                      TextSpan(
+                      const TextSpan(text: ' users and get '),
+                      const TextSpan(
                         text: r'$100',
                         style: TextStyle(
                           color: Color(0xFF0AA212),
@@ -567,10 +563,10 @@ class _TPWithdrawalNoticeStep extends StatelessWidget {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      TextSpan(text: ' instantly.'),
+                      const TextSpan(text: ' instantly.'),
                     ],
                   ),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontFamily: TPFonts.family,
                     color: Color(0xFF3A4068),
                     fontSize: 14,
@@ -590,380 +586,14 @@ class _TPWithdrawalNoticeStep extends StatelessWidget {
                 width: 235,
                 height: 55,
                 child: _TPBlueButton(
-                  key: const ValueKey('tp-onboarding-next-14'),
-                  title: 'Earn Now',
+                  key: const ValueKey('tp-onboarding-next-13'),
+                  title: 'Continue to Quiz',
                   onTap: onNext,
                 ),
               ),
             ],
           ),
         ),
-      ),
-    ],
-  );
-}
-
-class _TPRewardStep extends StatelessWidget {
-  const _TPRewardStep({required this.onNext});
-
-  final VoidCallback onNext;
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      Positioned(
-        left: 15,
-        top: 158,
-        width: 346,
-        height: 503,
-        child: _TPModalEntrance(
-          child: Stack(
-            children: [
-              const Positioned.fill(
-                child: TPImg(name: '${_tpAsset}reward_bg.png'),
-              ),
-              const Positioned(
-                left: 0,
-                right: 0,
-                top: 18,
-                child: _TPNoticeTitle('Rewards await you'),
-              ),
-              const Positioned(
-                left: 0,
-                right: 0,
-                top: 58,
-                child: _TPEarningsAmount(fontSize: 40),
-              ),
-              const Positioned(
-                left: 0,
-                right: 0,
-                top: 110,
-                child: Text(
-                  'My Income',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: TPFonts.family,
-                    color: Color(0xFF313761),
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const Positioned(
-                left: 23,
-                top: 124,
-                width: 294,
-                height: 196,
-                child: TPOnboardingArtMotion(
-                  distance: 6,
-                  scale: 0.03,
-                  rotation: 0.025,
-                  period: Duration(milliseconds: 2050),
-                  child: TPImg(name: '${_tpAsset}chest.png'),
-                ),
-              ),
-              const Positioned(
-                left: 8,
-                right: 8,
-                top: 328,
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(text: 'Play for '),
-                      TextSpan(
-                        text: '30s',
-                        style: TextStyle(color: Color(0xFF0941FE)),
-                      ),
-                      TextSpan(text: ' to earn '),
-                      TextSpan(
-                        text: r'$50 !',
-                        style: TextStyle(color: Color(0xFF0AA212)),
-                      ),
-                    ],
-                  ),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: TPFonts.family,
-                    color: Color(0xFF05073F),
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const Positioned(
-                left: 28,
-                right: 28,
-                top: 365,
-                height: 34,
-                child: _TPWithdrawalProgress(),
-              ),
-              const Positioned(
-                left: 23,
-                right: 23,
-                top: 412,
-                child: _TPDashedDivider(),
-              ),
-              Positioned(
-                left: 56,
-                top: 429,
-                width: 235,
-                height: 55,
-                child: _TPBlueButton(
-                  key: const ValueKey('tp-onboarding-next-15'),
-                  title: 'Play & Earn',
-                  onTap: onNext,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ],
-  );
-}
-
-class _TPQuizInviteStep extends StatelessWidget {
-  const _TPQuizInviteStep({required this.onClose});
-
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      Positioned(
-        left: 163,
-        top: 682,
-        width: 48,
-        height: 48,
-        child: _TPTapTarget(
-          key: const ValueKey('tp-onboarding-close-16'),
-          label: 'Close',
-          onTap: onClose,
-          child: Center(
-            child: Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFFE9E9E9), width: 2),
-              ),
-              child: const Icon(
-                Icons.close,
-                size: 22,
-                color: Color(0xFFD9D9D9),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
-}
-
-class TPOnboardingEarningsBulletins extends StatefulWidget {
-  const TPOnboardingEarningsBulletins({super.key});
-
-  @override
-  State<TPOnboardingEarningsBulletins> createState() =>
-      _TPOnboardingEarningsBulletinsState();
-}
-
-class _TPOnboardingEarningsBulletinsState
-    extends State<TPOnboardingEarningsBulletins>
-    with SingleTickerProviderStateMixin {
-  static const _designWidth = 375.0;
-  static const _stripWidth = 352.0;
-  static const _stagger = Duration(milliseconds: 730);
-  static const _lanes = [
-    (left: 70.0, top: 367.0, speed: 78.0),
-    (left: -14.0, top: 474.0, speed: 71.0),
-    (left: 116.0, top: 572.0, speed: 84.0),
-  ];
-
-  Duration _elapsed = Duration.zero;
-  late final Ticker _ticker = createTicker((elapsed) {
-    setState(() => _elapsed = elapsed);
-  });
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _ticker.stop();
-      _elapsed = Duration.zero;
-    } else if (!_ticker.isActive) {
-      _ticker.start();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ticker.dispose();
-    super.dispose();
-  }
-
-  double _leftForLane(double viewportWidth, int index, bool reduceMotion) {
-    final lane = _lanes[index];
-    if (reduceMotion) return (viewportWidth - _designWidth) / 2 + lane.left;
-
-    final time = _elapsed - _stagger * index;
-    final seconds =
-        math.max(0, time.inMicroseconds) / Duration.microsecondsPerSecond;
-    final distance = seconds * lane.speed;
-    // Wrap when the strip has moved completely past the left edge.
-    return viewportWidth - distance % (viewportWidth + _stripWidth);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return LayoutBuilder(
-      builder: (context, constraints) => ClipRect(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            for (var index = 0; index < _lanes.length; index++)
-              Positioned(
-                left: 0,
-                top: _lanes[index].top,
-                width: _stripWidth,
-                height: 49,
-                child: Transform.translate(
-                  key: ValueKey('tp-onboarding-earnings-lane-${index + 1}'),
-                  offset: Offset(
-                    _leftForLane(constraints.maxWidth, index, reduceMotion),
-                    0,
-                  ),
-                  child: const _TPEarningStrip(),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _TPEarningStrip extends StatelessWidget {
-  const _TPEarningStrip();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned.fill(
-          left: 2,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Color(0xFF00C217), Color(0x00426545)],
-              ),
-              borderRadius: BorderRadius.all(Radius.circular(45)),
-            ),
-          ),
-        ),
-        Positioned(
-          top: 0,
-          left: 0,
-          height: 49,
-          width: 49,
-          child: TPImg(name: '${_tpAsset}avatar.png'),
-        ),
-        Positioned(
-          left: 61,
-          top: 0,
-          bottom: 0,
-          child: Center(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(text: 'I earned '),
-                  TextSpan(
-                    text: r'$10',
-                    style: TextStyle(
-                      color: Color(0xFFFFF600),
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  TextSpan(text: ' from 3 quick questions.'),
-                ],
-              ),
-              style: TextStyle(
-                fontFamily: TPFonts.family,
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
-              maxLines: 1,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TPWithdrawalProgress extends StatelessWidget {
-  const _TPWithdrawalProgress();
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      const Positioned(
-        left: 0,
-        top: 0,
-        child: Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(text: 'Withdrawal Progress: '),
-              TextSpan(
-                text: r'$xx / $xx',
-                style: TextStyle(
-                  color: Color(0xFF0AA212),
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          style: TextStyle(
-            fontFamily: TPFonts.family,
-            color: Color(0xFF3F4769),
-            fontSize: 12,
-          ),
-        ),
-      ),
-      Positioned(
-        top: 21,
-        left: 0,
-        width: 215,
-        height: 8,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: 142 / 215),
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 650),
-          curve: Curves.easeOutCubic,
-          builder: (context, value, _) => LinearProgressIndicator(
-            value: value,
-            backgroundColor: const Color(0xFFDCEEFF),
-            color: const Color(0xFF01E9FE),
-            borderRadius: BorderRadius.circular(42),
-            trackGap: 0,
-            stopIndicatorRadius: 0,
-          ),
-        ),
-      ),
-      const Positioned(
-        right: 0,
-        top: 16,
-        width: 65,
-        height: 17,
-        child: TPImg(name: '${_tpAsset}paypal.png', fit: BoxFit.contain),
       ),
     ],
   );
@@ -994,22 +624,13 @@ class _TPEarningsAmount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 500),
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 580),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, _) => Text(
-        '\$${value.round()}',
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          fontFamily: TPFonts.family,
-          color: const Color(0xFF0AA212),
-          fontSize: fontSize,
-          height: 1.13,
-          fontWeight: FontWeight.w800,
-        ),
+    return TPDollarBalance(
+      style: TextStyle(
+        fontFamily: TPFonts.family,
+        color: const Color(0xFF0AA212),
+        fontSize: fontSize,
+        height: 1.13,
+        fontWeight: FontWeight.w800,
       ),
     );
   }

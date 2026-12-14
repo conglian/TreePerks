@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
 import 'TPDialogWidgets.dart';
@@ -108,6 +109,10 @@ class TPCashDialog extends StatelessWidget {
 const _cashDialogDirectory = 'assets/image/dialog/cash';
 const _rewardDialogDirectory = 'assets/image/dialog/reward';
 const _cashGreen = Color(0xFF129944);
+final _firstWithdrawalLabel = TPPaymentConfig.money(
+  TPPaymentConfig.firstWithdrawalAmount,
+  decimals: 0,
+);
 
 class _TPCashReview extends StatelessWidget {
   const _TPCashReview({required this.kind, required this.onPressed});
@@ -250,9 +255,9 @@ class _TPCashAdvertiserDetails extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Stack(
+    return Stack(
       children: [
-        Positioned(
+        const Positioned(
           left: 96,
           top: 20,
           width: 91,
@@ -267,16 +272,21 @@ class _TPCashAdvertiserDetails extends StatelessWidget {
           right: 38,
           top: 64,
           height: 70,
-          child: _TPCashAmount(r'$ 500'),
+          child: _TPCashAmount(_firstWithdrawalLabel),
         ),
-        Positioned(left: 27, right: 27, top: 156, child: _TPCashDivider()),
-        Positioned(
+        const Positioned(
+          left: 27,
+          right: 27,
+          top: 156,
+          child: _TPCashDivider(),
+        ),
+        const Positioned(
           left: 28,
           right: 27,
           top: 168,
           child: _TPCashProgress(value: .74, height: 8),
         ),
-        Positioned(
+        const Positioned(
           left: 22,
           right: 22,
           top: 183,
@@ -352,12 +362,12 @@ class _TPCashWithdrawalDetails extends StatelessWidget {
             weight: FontWeight.w700,
           ),
         ),
-        const Positioned(
+        Positioned(
           left: 33,
           right: 33,
           top: 44,
           height: 66,
-          child: _TPCashAmount(r'$ 500'),
+          child: _TPCashAmount(_firstWithdrawalLabel),
         ),
         const Positioned(
           left: 25,

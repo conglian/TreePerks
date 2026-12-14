@@ -39,8 +39,7 @@
   "bubble_interval": 1800,
 
   "bird_interval": 120,
-
-
+  "bird_chest_count": 4,
 
   "tixian_task": [
     { "title": "quiz", "data": 10 }

@@ -10,12 +10,14 @@ void tp_session_fire() async {
 }
 
 void tp_ad_fire(Map<String, dynamic> body) async {
+  if (TPRequestHelpers.tba_event_Url.isEmpty) return;
   var baseBody = await TPRequestHelpers().baseBody();
   baseBody["braid"] = body;
   TPRequestHelpers().post(baseBody, 3);
 }
 
 void tp_event_fire(String name, Map<String, dynamic> body) async {
+  if (TPRequestHelpers.tba_event_Url.isEmpty) return;
   var baseBodys = await TPRequestHelpers().baseBody();
   baseBodys["infima"] = name;
   baseBodys['hermetic'] = body;

@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../TPMainVC/TPHomeTree.dart';
 import '../TPTool/TPFonts.dart';
+import '../TPTool/TPHomeProgress.dart';
+import '../TPTool/TPImg.dart';
+import '../TPTool/TPLogger.dart';
+import '../TPTool/TPPaymentConfig.dart';
+import '../TPTool/TPRankData.dart';
 import '../TPTool/TPText.dart';
 import 'TPDialogWidgets.dart';
 
@@ -47,7 +54,7 @@ class TPAccountDialog extends StatelessWidget {
       );
     }
     if (kind == TPAccountDialogKind.rankedApple) {
-      return _TPAccountRankedApple(onPressed: onPrimary ?? onClose);
+      return TPRankedPlayerDialog(onPressed: onPrimary ?? onClose);
     }
     final notice = switch (kind) {
       // 提现余额不足。
@@ -138,11 +145,13 @@ class _TPAccountNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final secondaryAction = data.secondaryAction;
+    final useNoticeDesign = secondaryAction == null;
     return TPDialogStage(
       children: [
         _TPAccountHeader(
           artRect: data.artRect,
           illustration: data.illustration,
+          useNoticeDesign: useNoticeDesign,
         ),
         Positioned(
           left: 34,
@@ -153,20 +162,20 @@ class _TPAccountNotice extends StatelessWidget {
             child: _TPAccountCard(
               children: [
                 Positioned(
-                  top: 61,
+                  top: useNoticeDesign ? 63 : 61,
                   left: 12,
                   right: 12,
                   child: TPText(
                     text: data.title,
                     size: 20,
                     color: Colors.black,
-                    weight: FontWeight.w700,
+                    weight: useNoticeDesign ? FontWeight.w600 : FontWeight.w700,
                   ),
                 ),
                 Positioned(
                   top: 106,
-                  left: 28,
-                  right: 28,
+                  left: useNoticeDesign ? 31 : 28,
+                  right: useNoticeDesign ? 31 : 28,
                   child: TPText(
                     text: data.copy,
                     size: 15,
@@ -183,6 +192,10 @@ class _TPAccountNotice extends StatelessWidget {
                   child: TPDialogButton(
                     label: data.action,
                     onPressed: onPressed,
+                    style: useNoticeDesign
+                        ? TPDialogButtonStyle.glossyBlue
+                        : TPDialogButtonStyle.blue,
+                    labelSize: useNoticeDesign ? 22 : 20,
                   ),
                 ),
                 if (secondaryAction != null)
@@ -204,7 +217,10 @@ class _TPAccountNotice extends StatelessWidget {
         Positioned(
           left: 166,
           top: data.closeY - 22,
-          child: TPDialogCloseButton(onPressed: onClose),
+          child: TPDialogCloseButton(
+            onPressed: onClose,
+            diameter: useNoticeDesign ? 32 : 26,
+          ),
         ),
       ],
     );
@@ -216,14 +232,17 @@ class _TPAccountHeader extends StatelessWidget {
     required this.artRect,
     required this.illustration,
     this.moneyOffsetY = 0,
+    this.useNoticeDesign = false,
   });
 
   final Rect artRect;
   final String illustration;
   final double moneyOffsetY;
+  final bool useNoticeDesign;
 
   @override
   Widget build(BuildContext context) {
+    final isWithdrawal = illustration == 'worried';
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -231,17 +250,26 @@ class _TPAccountHeader extends StatelessWidget {
           left: 47,
           top: 274 + moneyOffsetY,
           width: 282,
-          height: 82,
+          height: useNoticeDesign ? 98 : 82,
           child: TPDialogMotion(
             effect: TPDialogEffect.rise,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFF465DFF),
-                borderRadius: BorderRadius.circular(22),
+            child: Transform.rotate(
+              angle: useNoticeDesign ? -.0405 : 0,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: useNoticeDesign
+                      ? const Color(0xFF3A57FF)
+                      : const Color(0xFF465DFF),
+                  borderRadius: BorderRadius.circular(
+                    useNoticeDesign ? 16 : 22,
+                  ),
+                ),
               ),
             ),
           ),
         ),
+        if (useNoticeDesign)
+          _bill(const Rect.fromLTWH(176, 281, 54, 53), flipX: true),
         Positioned.fromRect(
           rect: artRect,
           child: TPDialogMotion(
@@ -250,28 +278,71 @@ class _TPAccountHeader extends StatelessWidget {
             child: _TPAccountArt(illustration),
           ),
         ),
-        for (final (left, top, size, angle) in const [
-          (36.0, 263.0, 75.0, -.28),
-          (90.0, 275.0, 73.0, .16),
-          (145.0, 285.0, 60.0, -.35),
-          (293.0, 284.0, 64.0, .26),
-        ])
-          Positioned(
-            left: left,
-            top: top + moneyOffsetY,
-            width: size,
-            height: size,
-            child: TPDialogMotion(
-              effect: TPDialogEffect.rise,
-              child: Transform.rotate(
-                angle: angle,
-                child: const _TPAccountBills(),
-              ),
-            ),
+        if (useNoticeDesign) ...[
+          _bill(const Rect.fromLTWH(49, 265, 68, 67), flipX: true),
+          _bill(
+            const Rect.fromLTWH(99, 280, 54, 53),
+            angle: 2.6955,
+            flipY: true,
           ),
+          _bill(const Rect.fromLTWH(140, 288, 54, 53)),
+          _bill(
+            isWithdrawal
+                ? const Rect.fromLTWH(280, 289, 59, 58)
+                : const Rect.fromLTWH(285, 293, 59, 58),
+          ),
+          _bill(
+            const Rect.fromLTWH(121.5, 287, 86, 72),
+            angle: 1.2566,
+            asset:
+                'assets/image/dialog/account/tp_dialog_account_bill_angled.png',
+          ),
+          _bill(
+            const Rect.fromLTWH(62.2, 287.7, 78.7, 37.3),
+            angle: -.4281,
+            flipY: isWithdrawal,
+            asset:
+                'assets/image/dialog/account/tp_dialog_account_bill_curved.png',
+          ),
+        ] else
+          for (final (left, top, size, angle) in const [
+            (36.0, 263.0, 75.0, -.28),
+            (90.0, 275.0, 73.0, .16),
+            (145.0, 285.0, 60.0, -.35),
+            (293.0, 284.0, 64.0, .26),
+          ])
+            _bill(
+              Rect.fromLTWH(left, top + moneyOffsetY, size, size),
+              angle: angle,
+            ),
       ],
     );
   }
+
+  Widget _bill(
+    Rect rect, {
+    double angle = 0,
+    bool flipX = false,
+    bool flipY = false,
+    String asset = 'assets/image/home/tp_home_cash.png',
+  }) => Positioned.fromRect(
+    rect: rect,
+    child: TPDialogMotion(
+      effect: TPDialogEffect.rise,
+      child: Transform.rotate(
+        angle: angle,
+        child: Transform.flip(
+          flipX: flipX,
+          flipY: flipY,
+          child: Image.asset(
+            asset,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _TPAccountCard extends StatelessWidget {
@@ -316,8 +387,30 @@ class _TPAccountSettings extends StatefulWidget {
 }
 
 class _TPAccountSettingsState extends State<_TPAccountSettings> {
+  static const _termsUrl = String.fromEnvironment('TP_AGREEMENT_URL');
+  static const _privacyUrl = String.fromEnvironment('TP_PRIVACY_URL');
+
   bool _soundEffects = false;
   bool _volume = true;
+
+  static VoidCallback? _openLegalPage(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+
+    return () async {
+      try {
+        if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          ASLogger.instance.warning('Unable to open TreePerks legal page');
+        }
+      } catch (error, stackTrace) {
+        ASLogger.instance.error(
+          'Unable to open TreePerks legal page',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    };
+  }
 
   void _setSoundEffects(bool value) {
     setState(() => _soundEffects = value);
@@ -400,7 +493,7 @@ class _TPAccountSettingsState extends State<_TPAccountSettings> {
                   height: 42,
                   child: _TPAccountLegalButton(
                     label: 'Terms of Service',
-                    onPressed: widget.onTerms,
+                    onPressed: widget.onTerms ?? _openLegalPage(_termsUrl),
                   ),
                 ),
                 Positioned(
@@ -410,7 +503,7 @@ class _TPAccountSettingsState extends State<_TPAccountSettings> {
                   height: 42,
                   child: _TPAccountLegalButton(
                     label: 'Privacy Policy',
-                    onPressed: widget.onPrivacy,
+                    onPressed: widget.onPrivacy ?? _openLegalPage(_privacyUrl),
                   ),
                 ),
               ],
@@ -540,50 +633,113 @@ class _TPAccountLegalButton extends StatelessWidget {
   }
 }
 
-/// 排行榜红苹果奖励信息与现金提示。
-class _TPAccountRankedApple extends StatelessWidget {
-  const _TPAccountRankedApple({required this.onPressed});
+/// 首页排行榜玩家详情与美元奖励。
+class TPRankedPlayerDialog extends StatelessWidget {
+  const TPRankedPlayerDialog({
+    super.key,
+    this.player,
+    this.bulletinAmounts = const [100, 150, 100],
+    this.rewardDollars,
+    this.watchingAd = false,
+    required this.onPressed,
+  });
 
+  final TPUserData? player;
+  final List<double> bulletinAmounts;
+  final double? rewardDollars;
+  final bool watchingAd;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
+    final totalEarning = player?.totalEarning;
+    final earnings = TPPaymentConfig.money(totalEarning ?? 50);
+    final reward = rewardDollars;
+    final tree = switch (totalEarning) {
+      final double amount when amount >= 100 => TPHomeStage.goldApple,
+      final double amount when amount >= 99 => TPHomeStage.redApple,
+      null => TPHomeStage.redApple,
+      _ => TPHomeStage.cash,
+    };
     return TPDialogStage(
       children: [
-        const Positioned(
+        Positioned(
           left: 0,
           right: 0,
           top: 92,
           height: 141,
-          child: _TPAccountEarningsBulletins(),
+          child: _TPAccountEarningsBulletins(
+            username: player?.username ?? 'Player_aK9x2M',
+            amounts: bulletinAmounts,
+          ),
         ),
-        const Positioned(
+        Positioned(
           left: 69,
           top: 286,
           width: 218,
           height: 218,
           child: TPDialogMotion(
             effect: TPDialogEffect.celebration,
-            child: _TPAccountArt('apple_tree'),
+            child: TPHomeTree(stage: tree),
           ),
         ),
-        const Positioned(left: 22, top: 307, child: _TPAccountMoneyBadge()),
-        const Positioned(left: 308, top: 411, child: _TPAccountMoneyBadge()),
-        const Positioned(
+        if (reward != null)
+          Positioned(
+            key: const ValueKey('tp-rank-cash-bubble'),
+            left: 17,
+            top: 305,
+            width: 68,
+            child: IgnorePointer(
+              child: TPDialogMotion(
+                effect: TPDialogEffect.rise,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox.square(
+                      dimension: 51,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          TPImg(
+                            name: 'assets/image/home/tp_home_button_back.png',
+                            size: 51,
+                          ),
+                          TPImg(
+                            name: 'assets/image/home/tp_home_cash.png',
+                            size: 34,
+                          ),
+                        ],
+                      ),
+                    ),
+                    TPText(
+                      text: TPPaymentConfig.money(reward),
+                      size: 12,
+                      color: const Color(0xFF2BDEAE),
+                      weight: FontWeight.w700,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        Positioned(
           left: 119,
           top: 526,
           width: 213,
           child: TPDialogMotion(
             effect: TPDialogEffect.rise,
-            delay: Duration(milliseconds: 120),
+            delay: const Duration(milliseconds: 120),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _TPAccountStats(label: 'Earn Method', value: 'Quiz'),
-                SizedBox(height: 4),
-                _TPAccountStats(label: 'Ads Watched', value: '20'),
-                SizedBox(height: 4),
-                _TPAccountStats(label: 'Total Earnings', value: '50'),
+                const _TPAccountStats(label: 'Earn Method', value: 'Quiz'),
+                const SizedBox(height: 4),
+                _TPAccountStats(
+                  label: 'Ads Watched',
+                  value: '${player?.adsWatched ?? 20}',
+                ),
+                const SizedBox(height: 4),
+                _TPAccountStats(label: 'Total Earnings', value: earnings),
               ],
             ),
           ),
@@ -596,22 +752,27 @@ class _TPAccountRankedApple extends StatelessWidget {
           child: TPDialogMotion(
             effect: TPDialogEffect.rise,
             delay: const Duration(milliseconds: 160),
-            child: TPDialogButton(label: 'Swipe Cash', onPressed: onPressed),
-          ),
-        ),
-        Positioned(
-          left: 267,
-          top: 642,
-          width: 36,
-          height: 36,
-          child: IgnorePointer(
-            child: TPDialogMotion(
-              effect: TPDialogEffect.pop,
-              delay: const Duration(milliseconds: 175),
-              child: Image.asset(
-                'assets/image/home/tp_home_ad.png',
-                fit: BoxFit.contain,
-                excludeFromSemantics: true,
+            child: IgnorePointer(
+              ignoring: watchingAd,
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  TPDialogButton(
+                    label: reward != null ? 'Swipe Cash' : 'Go to Quiz',
+                    onPressed: onPressed,
+                  ),
+                  if (reward != null)
+                    const Positioned(
+                      right: 1,
+                      top: -14,
+                      width: 34,
+                      height: 33,
+                      child: IgnorePointer(
+                        child: FittedBox(child: TPAdBadge()),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -621,57 +782,94 @@ class _TPAccountRankedApple extends StatelessWidget {
   }
 }
 
-/// 榜单消息按从上到下的顺序滑入，停稳后保持可读。
-class _TPAccountEarningsBulletins extends StatelessWidget {
-  const _TPAccountEarningsBulletins();
+/// 三行弹幕滑出左侧后从右侧继续滚动。
+class _TPAccountEarningsBulletins extends StatefulWidget {
+  const _TPAccountEarningsBulletins({
+    required this.username,
+    required this.amounts,
+  });
 
-  static const _positions = [(96.0, 0.0), (-13.0, 63.0), (86.0, 118.0)];
-  static const _rowDuration = 280;
-  static const _rowInterval = 100;
+  final String username;
+  final List<double> amounts;
 
   @override
-  Widget build(BuildContext context) {
-    final duration = _rowDuration + _rowInterval * (_positions.length - 1);
-    return IgnorePointer(
-      child: ClipRect(
-        child: MediaQuery.disableAnimationsOf(context)
-            ? _buildRows(duration.toDouble())
-            : TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: duration.toDouble()),
-                duration: Duration(milliseconds: duration),
-                builder: (context, elapsed, child) => _buildRows(elapsed),
-              ),
-      ),
-    );
+  State<_TPAccountEarningsBulletins> createState() =>
+      _TPAccountEarningsBulletinsState();
+}
+
+class _TPAccountEarningsBulletinsState
+    extends State<_TPAccountEarningsBulletins>
+    with SingleTickerProviderStateMixin {
+  static const _positions = [(96.0, 0.0), (-13.0, 63.0), (86.0, 118.0)];
+  static const _stripWidth = 311.0;
+  static final _travel = TPDialogStage.designSize.width + _stripWidth;
+
+  late final _scroll = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 9),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll
+        ..stop()
+        ..value = 0;
+    } else if (!_scroll.isAnimating) {
+      _scroll.repeat();
+    }
   }
 
-  Widget _buildRows(double elapsed) {
-    return Stack(
-      clipBehavior: Clip.none,
-      children: _positions.indexed.map((position) {
-        final (index, (left, top)) = position;
-        final progress = ((elapsed - _rowInterval * index) / _rowDuration)
-            .clamp(0.0, 1.0);
-        final distance = TPDialogStage.designSize.width - left;
-        final remaining = 1 - Curves.easeOutCubic.transform(progress);
-        return Positioned(
-          left: left,
-          top: top,
-          width: 311,
-          height: 23,
-          child: Transform.translate(
-            key: ValueKey('tp-ranked-apple-bulletin-${index + 1}'),
-            offset: Offset(distance * remaining, 0),
-            child: const _TPAccountEarningsTicker(),
-          ),
-        );
-      }).toList(),
-    );
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: ClipRect(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          for (final (index, (left, top)) in _positions.indexed)
+            Positioned(
+              left: 0,
+              top: top,
+              width: _stripWidth,
+              height: 23,
+              child: AnimatedBuilder(
+                animation: _scroll,
+                child: _TPAccountEarningsTicker(
+                  username: widget.username,
+                  amount: widget.amounts[index],
+                ),
+                builder: (context, child) => Transform.translate(
+                  key: ValueKey('tp-ranked-apple-bulletin-${index + 1}'),
+                  offset: Offset(
+                    (left + _stripWidth - _travel * _scroll.value) % _travel -
+                        _stripWidth,
+                    0,
+                  ),
+                  child: child,
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _TPAccountEarningsTicker extends StatelessWidget {
-  const _TPAccountEarningsTicker();
+  const _TPAccountEarningsTicker({
+    required this.username,
+    required this.amount,
+  });
+
+  final String username;
+  final double amount;
 
   @override
   Widget build(BuildContext context) {
@@ -685,12 +883,12 @@ class _TPAccountEarningsTicker extends StatelessWidget {
         child: Align(
           alignment: Alignment.centerLeft,
           child: Text.rich(
-            const TextSpan(
+            TextSpan(
               children: [
-                TextSpan(text: 'Player_aK9x2M  got 10 right and earned '),
+                TextSpan(text: '$username  got 10 right and earned '),
                 TextSpan(
-                  text: r'$10!',
-                  style: TextStyle(
+                  text: '${TPPaymentConfig.money(amount, decimals: 0)}!',
+                  style: const TextStyle(
                     color: Color(0xFF008500),
                     fontWeight: FontWeight.w700,
                     fontStyle: FontStyle.italic,
@@ -704,53 +902,6 @@ class _TPAccountEarningsTicker extends StatelessWidget {
               fontFamily: TPFonts.family,
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TPAccountMoneyBadge extends StatelessWidget {
-  const _TPAccountMoneyBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 58,
-      height: 60,
-      child: TPDialogMotion(
-        effect: TPDialogEffect.pop,
-        delay: const Duration(milliseconds: 175),
-        child: Stack(
-          alignment: Alignment.topCenter,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: const RadialGradient(
-                  center: Alignment(.35, .55),
-                  colors: [Color(0xFF849D73), Color(0xFF283841)],
-                ),
-                border: Border.all(color: const Color(0xFFE0F9FF), width: 3),
-              ),
-              child: const SizedBox.square(
-                dimension: 50,
-                child: Padding(
-                  padding: EdgeInsets.all(5),
-                  child: _TPAccountBills(),
-                ),
-              ),
-            ),
-            const Positioned(
-              top: 42,
-              child: TPText(
-                text: r'$50',
-                size: 14,
-                color: Color(0xFFCAFFE6),
-                weight: FontWeight.w800,
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -798,19 +949,6 @@ class _TPAccountArt extends StatelessWidget {
   Widget build(BuildContext context) {
     return Image.asset(
       'assets/image/dialog/account/tp_dialog_account_$name.png',
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-    );
-  }
-}
-
-class _TPAccountBills extends StatelessWidget {
-  const _TPAccountBills();
-
-  @override
-  Widget build(BuildContext context) {
-    return Image.asset(
-      'assets/image/home/tp_home_cash.png',
       fit: BoxFit.contain,
       excludeFromSemantics: true,
     );

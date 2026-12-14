@@ -1,25 +1,55 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../TPBase/TPMainTabViewport.dart';
+import '../TPDialog/TPDialogs.dart';
+import '../TPTool/TPDollarBalance.dart';
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPInstallPlayerId.dart';
+import '../TPTool/TPLocalProvider.dart';
 import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
 import 'TPHomePage.dart';
 
 class TPCashPage extends StatefulWidget {
-  const TPCashPage({super.key});
+  const TPCashPage({super.key, this.onQuiz, this.onDice});
 
   static const backgroundColor = Color(0xFFF4F5F9);
+
+  final VoidCallback? onQuiz;
+  final VoidCallback? onDice;
 
   @override
   State<TPCashPage> createState() => _TPCashPageState();
 }
 
 class _TPCashPageState extends State<TPCashPage> {
-  final _selectedOptions = List<int>.filled(TPPaymentConfig.methods.length, 0);
+  final _random = Random();
+  ({int method, int option})? _selectedWithdrawal;
+  bool _showingWithdrawalNotice = false;
 
-  void _requestWithdrawal() {
+  Future<void> _requestWithdrawal(double amount) async {
+    if (_showingWithdrawalNotice) return;
+    // 余额滚动期间也按本地实际金额核对所选档位。
+    if (TPLocalProvider.instance.tp_dolas_number < amount) {
+      _showingWithdrawalNotice = true;
+      try {
+        final shouldPractice = await TPDialogs.showInsufficientWithdrawal(
+          context,
+        );
+        if (mounted && shouldPractice == true) {
+          final next = _random.nextBool() ? widget.onQuiz : widget.onDice;
+          (next ?? widget.onQuiz ?? widget.onDice)?.call();
+        }
+      } finally {
+        _showingWithdrawalNotice = false;
+      }
+      return;
+    }
+
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -29,6 +59,21 @@ class _TPCashPageState extends State<TPCashPage> {
 
   @override
   Widget build(BuildContext context) {
+    return TPDollarBalance.builder(
+      builder: (context, balance) =>
+          _buildPage(TPLocalProvider.instance, balance),
+    );
+  }
+
+  Widget _buildPage(TPLocalProvider local, double balance) {
+    const amounts = TPPaymentConfig.withdrawalAmounts;
+    final selectedWithdrawal =
+        _selectedWithdrawal ??
+        (
+          method: TPPaymentConfig.paymentIndex(local.tp_account_seled_index),
+          option: 0,
+        );
+    final selectedAmount = amounts[selectedWithdrawal.option];
     return TPMainTabViewport(
       backgroundColor: TPCashPage.backgroundColor,
       scrollKey: const ValueKey('tp-cash-scroll'),
@@ -42,7 +87,7 @@ class _TPCashPageState extends State<TPCashPage> {
               child: TPHomeSettings(),
             ),
           ),
-          const _TPCashBalanceCard(),
+          _TPCashBalanceCard(balance: balance),
           const SizedBox(height: 30),
           Padding(
             padding: const EdgeInsets.only(left: 15, right: 16),
@@ -67,17 +112,32 @@ class _TPCashPageState extends State<TPCashPage> {
                 ) ...[
                   Row(
                     children: [
-                      for (var option = 0; option < 2; option++) ...[
+                      for (final (option, amount) in amounts.indexed) ...[
                         if (option != 0) const SizedBox(width: 20),
                         Expanded(
                           child: _TPCashMethodCard(
                             key: ValueKey('tp-cash-method-$method-$option'),
                             method: method,
                             option: option,
-                            selected: _selectedOptions[method] == option,
-                            onTap: () => setState(
-                              () => _selectedOptions[method] = option,
-                            ),
+                            amount: amount,
+                            progress: (balance / amount).clamp(0.0, 1.0),
+                            selected:
+                                selectedWithdrawal ==
+                                (method: method, option: option),
+                            onTap: () {
+                              setState(() {
+                                _selectedWithdrawal = (
+                                  method: method,
+                                  option: option,
+                                );
+                              });
+                              unawaited(
+                                local.updateint(
+                                  local.tp_account_seled_indexName,
+                                  method,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ],
@@ -85,7 +145,7 @@ class _TPCashPageState extends State<TPCashPage> {
                   ),
                   const SizedBox(height: 20),
                 ],
-                const _TPCashInstructions(),
+                _TPCashInstructions(balance: balance, target: selectedAmount),
                 const SizedBox(height: 36),
                 SizedBox(
                   height: 56,
@@ -94,7 +154,8 @@ class _TPCashPageState extends State<TPCashPage> {
                     child: InkWell(
                       key: const ValueKey('tp-cash-withdraw'),
                       borderRadius: BorderRadius.circular(42),
-                      onTap: _requestWithdrawal,
+                      onTap: () =>
+                          unawaited(_requestWithdrawal(selectedAmount)),
                       child: Center(
                         child: Ink(
                           height: 48,
@@ -128,7 +189,9 @@ class _TPCashPageState extends State<TPCashPage> {
 String _tpCashAsset(String name) => 'assets/image/cash/tp_cash_$name.png';
 
 class _TPCashBalanceCard extends StatelessWidget {
-  const _TPCashBalanceCard();
+  const _TPCashBalanceCard({required this.balance});
+
+  final double balance;
 
   @override
   Widget build(BuildContext context) {
@@ -196,25 +259,20 @@ class _TPCashBalanceCard extends StatelessWidget {
               ),
             ),
           ),
-          const Positioned(
+          Positioned(
             top: 67,
             left: 27,
             right: 15,
             height: 48,
-            child: TPFitText(
-              span: TextSpan(
-                style: TextStyle(fontSize: 36, color: Colors.white, height: 1),
-                children: [
-                  TextSpan(
-                    text: r'$',
-                    style: TextStyle(fontWeight: FontWeight.w500),
-                  ),
-                  TextSpan(
-                    text: '999.75',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ],
+            child: TPDollarBalance.label(
+              balance,
+              style: const TextStyle(
+                fontSize: 36,
+                color: Colors.white,
+                height: 1,
+                fontWeight: FontWeight.w700,
               ),
+              dollarStyle: const TextStyle(fontWeight: FontWeight.w500),
             ),
           ),
           const Positioned(
@@ -222,13 +280,7 @@ class _TPCashBalanceCard extends StatelessWidget {
             left: 29,
             right: 15,
             height: 14,
-            child: TPText(
-              text: 'ID : 6666666666666666',
-              size: 12,
-              color: Color(0xFFF9F9F9),
-              weight: FontWeight.w400,
-              align: TextAlign.start,
-            ),
+            child: TPPlayerIdLabel(),
           ),
         ],
       ),
@@ -241,19 +293,22 @@ class _TPCashMethodCard extends StatelessWidget {
     super.key,
     required this.method,
     required this.option,
+    required this.amount,
+    required this.progress,
     required this.selected,
     required this.onTap,
   });
 
   final int method;
   final int option;
+  final double amount;
+  final double progress;
   final bool selected;
   final VoidCallback onTap;
 
-  static final _amount = TPPaymentConfig.money(800, decimals: 0);
-
   @override
   Widget build(BuildContext context) {
+    final amountLabel = TPPaymentConfig.money(amount, decimals: 0);
     final isPayPal = method == 0;
     final brand = isPayPal ? 'paypal' : 'cashapp';
     final accent = isPayPal ? const Color(0xFF1F62E3) : const Color(0xFF10A624);
@@ -265,7 +320,7 @@ class _TPCashMethodCard extends StatelessWidget {
       button: true,
       selected: selected,
       label:
-          '${TPPaymentConfig.payment(method)} option ${option + 1}, $_amount',
+          '${TPPaymentConfig.payment(method)} option ${option + 1}, $amountLabel',
       child: SizedBox(
         height: 95,
         child: Material(
@@ -315,7 +370,7 @@ class _TPCashMethodCard extends StatelessWidget {
                   right: 8,
                   height: 33,
                   child: TPText(
-                    text: _amount,
+                    text: amountLabel,
                     size: 26.325,
                     color: const Color(0xFF010101),
                     weight: FontWeight.w700,
@@ -327,7 +382,7 @@ class _TPCashMethodCard extends StatelessWidget {
                   top: 77,
                   height: 6,
                   child: _TPCashProgressTrack(
-                    value: option == 0 ? 1 / 3 : 1,
+                    value: progress,
                     active: accent,
                     inactive: track,
                   ),
@@ -342,10 +397,19 @@ class _TPCashMethodCard extends StatelessWidget {
 }
 
 class _TPCashInstructions extends StatelessWidget {
-  const _TPCashInstructions();
+  const _TPCashInstructions({required this.balance, required this.target});
+
+  final double balance;
+  final double target;
 
   @override
   Widget build(BuildContext context) {
+    final minimum = TPPaymentConfig.money(
+      TPPaymentConfig.firstWithdrawalAmount,
+      decimals: 0,
+    );
+    final remaining = (target - balance).clamp(0.0, double.infinity);
+    final targetLabel = TPPaymentConfig.money(target, decimals: 0);
     return Container(
       height: 124,
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 13),
@@ -372,10 +436,10 @@ class _TPCashInstructions extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          const SizedBox(
+          SizedBox(
             height: 14,
             child: TPText(
-              text: 'For Security, The Minimum Withdrawal Is XX.',
+              text: 'For Security, The Minimum Withdrawal Is $minimum.',
               size: 12,
               color: Color(0xFFC8FF00),
               weight: FontWeight.w400,
@@ -390,35 +454,39 @@ class _TPCashInstructions extends StatelessWidget {
               color: Color(0x40212D31),
               borderRadius: BorderRadius.all(Radius.circular(12)),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
                   height: 16,
                   child: TPFitText(
                     span: TextSpan(
-                      style: TextStyle(
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                       ),
                       children: [
-                        TextSpan(text: r'$20 More Needed To Withdraw '),
                         TextSpan(
-                          text: r'$100',
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                          text: remaining == 0
+                              ? 'Withdrawal Target Reached: '
+                              : '${TPPaymentConfig.money(remaining)} More Needed To Withdraw ',
+                        ),
+                        TextSpan(
+                          text: targetLabel,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ],
                     ),
                   ),
                 ),
-                SizedBox(height: 7),
+                const SizedBox(height: 7),
                 Padding(
-                  padding: EdgeInsets.only(left: 2),
+                  padding: const EdgeInsets.only(left: 2),
                   child: SizedBox(
                     height: 9,
                     child: _TPCashProgressTrack(
-                      value: 0.61,
+                      value: (balance / target).clamp(0.0, 1.0),
                       active: Colors.white,
                       inactive: Color(0x80FFFFFF),
                     ),

@@ -1,17 +1,34 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show MatrixUtils, RenderAbstractViewport;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../TPDialog/TPAccountDialogs.dart';
+import '../TPDialog/TPDialogWidgets.dart' show TPAdBadge;
 import '../TPDialog/TPDialogs.dart';
+import '../TPDialog/TPRewardDialogs.dart';
+import '../TPTool/TPDailyCheckIn.dart';
+import '../TPTool/TPDollarBalance.dart';
+import '../TPTool/TPGameProgress.dart';
+import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPImg.dart';
+import '../TPTool/TPInitSdk.dart';
+import '../TPTool/TPLocalProvider.dart';
+import '../TPTool/TPLogger.dart';
+import '../TPTool/TPPaymentConfig.dart';
+import '../TPTool/TPRankData.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPStrokeText.dart';
 import '../TPTool/TPText.dart';
 import 'TPHomeTree.dart';
 
-const _tpHomeIntroMilliseconds = 2400;
+const _tpHomeIntroMilliseconds = 2700;
 const _tpHomeBreathingMilliseconds = 2400;
+
+enum _TPBirdPhase { waiting, due, arriving, landed, collecting }
 
 class TPHomePage extends StatefulWidget {
   const TPHomePage({
@@ -20,12 +37,16 @@ class TPHomePage extends StatefulWidget {
     this.onQuiz,
     this.onCash,
     this.showTree = true,
+    this.isOnboarding = false,
+    this.autoCheckIn = false,
   });
 
   final VoidCallback? onDice;
   final VoidCallback? onQuiz;
   final VoidCallback? onCash;
   final bool showTree;
+  final bool isOnboarding;
+  final bool autoCheckIn;
 
   static const backgroundColor = Color(0xFFF4F5F9);
 
@@ -33,7 +54,32 @@ class TPHomePage extends StatefulWidget {
   State<TPHomePage> createState() => _TPHomePageState();
 }
 
-class _TPHomePageState extends State<TPHomePage> with TickerProviderStateMixin {
+class _TPHomePageState extends State<TPHomePage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  late final _rankSchedule = TPDailyRankRefresher(onRefresh: _loadRank);
+  TPRankStealSchedule? _rankSteals;
+  final _local = TPLocalProvider.instance;
+  final _balanceCardKey = GlobalKey();
+  final _random = math.Random();
+  SharedPreferences? _preferences;
+  TPGameProgress? _game;
+  TPDailyCheckIn? _checkIn;
+  Timer? _clock;
+  Timer? _birdTimer;
+  DateTime? _bubbleReadyAt;
+  (TPHomeStage, double, double)? _offerState;
+  List<double?> _offers = const [null, null, null];
+  double? _rankOfferBalance;
+  final _rankDollarOffers = <TPUserData, double>{};
+  int _birdsCollected = 0;
+  _TPBirdPhase _birdPhase = _TPBirdPhase.waiting;
+  double _chestShakeOrigin = 0;
+  bool _visible = false;
+  bool _foreground = true;
+  int _foregroundGeneration = 0;
+  bool _rewardInProgress = false;
+  bool _dailyPromptChecked = false;
+
   late final _intro = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: _tpHomeIntroMilliseconds),
@@ -42,6 +88,23 @@ class _TPHomePageState extends State<TPHomePage> with TickerProviderStateMixin {
     vsync: this,
     duration: const Duration(milliseconds: _tpHomeBreathingMilliseconds),
   );
+  late final AnimationController _birdFlight =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1450),
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.completed &&
+            _birdPhase == _TPBirdPhase.arriving) {
+          setState(() => _birdPhase = _TPBirdPhase.landed);
+        }
+      });
+  late final _birdCollection = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 580),
+  );
+  int get _birdGoal =>
+      _game?.birdChestCount ?? TPGameProgress.defaultBirdChestCount;
+  bool get _birdChestReady => _birdsCollected >= _birdGoal;
   late final _balanceProgress = _intro.drive(
     CurveTween(
       curve: const Interval(
@@ -62,12 +125,533 @@ class _TPHomePageState extends State<TPHomePage> with TickerProviderStateMixin {
   );
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _rankSchedule.start();
+    unawaited(_restoreGameplay());
+  }
+
+  @override
+  void didUpdateWidget(TPHomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isOnboarding != widget.isOnboarding) _syncClock();
+    if (oldWidget.autoCheckIn != widget.autoCheckIn) _maybeShowDailyCheckIn();
+  }
+
+  Future<void> _restoreGameplay() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final game = await TPGameProgress.load();
+      if (!mounted) return;
+      await TPHomeProgress.restorePendingClaim(preferences);
+      final now = DateTime.now();
+      final saved = preferences.getInt(TPHomeProgress.timedBubbleReadyKey);
+      final readyAt = saved == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(saved);
+      if (!mounted) return;
+      _local.restoreDollarBalance(preferences);
+      _local.restoreTreeLevel(preferences);
+      _local.restorePaymentSelection(preferences);
+      setState(() {
+        _preferences = preferences;
+        _game = game;
+        _bubbleReadyAt = readyAt;
+        _birdsCollected =
+            (preferences.getInt(TPHomeProgress.birdsCollectedKey) ?? 0).clamp(
+              0,
+              game.birdChestCount,
+            );
+        if (_birdChestReady) _chestShakeOrigin = _breathing.value;
+        _checkIn = TPDailyCheckIn.read(preferences, now);
+      });
+      _syncClock();
+      _maybeShowDailyCheckIn();
+    } catch (error) {
+      ASLogger.instance.warning('Unable to load home progress: $error');
+    }
+  }
+
+  void _syncClock() {
+    if (_game == null || widget.isOnboarding || !_foreground) {
+      _clock?.cancel();
+      _clock = null;
+      return;
+    }
+    _ensureBubbleDeadline();
+    TPSDKHelpers().prepareHomeAds();
+    if (_clock == null) {
+      var lastTick = 0;
+      _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
+        _rankSteals?.advance(timer.tick - lastTick);
+        lastTick = timer.tick;
+        _tick();
+      });
+    }
+    _syncBird();
+  }
+
+  void _tick() {
+    final preferences = _preferences;
+    if (preferences == null) return;
+    setState(() {
+      _ensureBubbleDeadline();
+      _checkIn = TPDailyCheckIn.read(preferences, DateTime.now());
+    });
+  }
+
+  /// 每轮只启动一次计时，金鸟落地后等待用户点击。
+  void _syncBird() {
+    final game = _game;
+    if (game == null ||
+        widget.isOnboarding ||
+        !_visible ||
+        !_foreground ||
+        _birdChestReady) {
+      return;
+    }
+    if (_birdPhase == _TPBirdPhase.waiting) {
+      _birdTimer ??= Timer(game.birdInterval, () {
+        _birdTimer = null;
+        _birdPhase = _TPBirdPhase.due;
+        _syncBird();
+      });
+    } else if (_birdPhase == _TPBirdPhase.due) {
+      setState(() => _birdPhase = _TPBirdPhase.arriving);
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _birdFlight.value = 0;
+        _birdFlight.value = 1;
+      } else {
+        _birdFlight.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground && !foreground) {
+      _foregroundGeneration++;
+      _rankSteals?.checkpoint();
+    }
+    _foreground = foreground;
+    if (_foreground && _game != null) _tick();
+    _syncClock();
+  }
+
+  Duration get _bubbleWaiting {
+    final readyAt = _bubbleReadyAt;
+    if (readyAt == null) return _game?.bubbleInterval ?? Duration.zero;
+    final waiting = readyAt.difference(DateTime.now());
+    return waiting.isNegative ? Duration.zero : waiting;
+  }
+
+  /// 首次真正进入首页时才开始计时，并修正超过当前配置的旧截止时间。
+  void _ensureBubbleDeadline() {
+    final game = _game;
+    final preferences = _preferences;
+    if (game == null ||
+        preferences == null ||
+        widget.isOnboarding ||
+        !_foreground ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
+    final latest = DateTime.now().add(game.bubbleInterval);
+    final current = _bubbleReadyAt;
+    if (current == null || current.isAfter(latest)) {
+      unawaited(_saveBubbleDeadline(preferences, latest));
+    }
+  }
+
+  Future<void> _saveBubbleDeadline(
+    SharedPreferences preferences,
+    DateTime deadline,
+  ) async {
+    final previous = _bubbleReadyAt;
+    _bubbleReadyAt = deadline;
+    try {
+      if (!await preferences.setInt(
+        TPHomeProgress.timedBubbleReadyKey,
+        deadline.millisecondsSinceEpoch,
+      )) {
+        throw StateError('Unable to save the timed bubble deadline');
+      }
+    } catch (error) {
+      ASLogger.instance.warning(
+        'Unable to set the timed bubble countdown: $error',
+      );
+      if (mounted && identical(_bubbleReadyAt, deadline)) {
+        setState(() => _bubbleReadyAt = previous);
+      }
+    }
+  }
+
+  void _updateOffers(TPHomeStage stage) {
+    final config = _game;
+    if (config == null) return;
+    final state = (stage, _local.tp_dolas_number, _local.tp_pig_level_index);
+    if (state == _offerState) return;
+    _offerState = state;
+    _offers = List.generate(3, (_) => TPHomeProgress.offer(config, stage));
+  }
+
+  Future<void> _claimBubble(
+    TPHomeStage stage,
+    double prize, {
+    required bool timed,
+  }) async {
+    if (widget.isOnboarding || _rewardInProgress) return;
+    if (stage != TPHomeStage.current(_local)) return;
+    if (timed && _bubbleWaiting > Duration.zero) return;
+    _rewardInProgress = true;
+    final usesAppleOffer = !timed && TPHomeProgress.isRedAppleAtCap(stage);
+    try {
+      if (!timed) {
+        final approved = usesAppleOffer
+            ? await TPDialogs.showAppleRewardOffer(
+                context,
+                stage: stage,
+                amount: prize,
+                onAdLimit: widget.onDice,
+              )
+            : await TPDialogs.playRewardAd(context, onAdLimit: widget.onDice);
+        if (approved != true) return;
+      }
+      final settlement = await TPHomeProgress.settleReward(
+        stage,
+        prize,
+        restartBubbleAfter: timed ? _game!.bubbleInterval : null,
+      );
+      if (!mounted || settlement == null) return;
+      if (timed) {
+        final deadline = _preferences?.getInt(
+          TPHomeProgress.timedBubbleReadyKey,
+        );
+        if (deadline != null) {
+          _bubbleReadyAt = DateTime.fromMillisecondsSinceEpoch(deadline);
+        }
+      }
+      setState(() => _offerState = null);
+      final foregroundGeneration = _foregroundGeneration;
+      if (!usesAppleOffer) {
+        await _showEarnings(
+          stage,
+          settlement.displayAmount,
+          rewardAdCompleted: !timed,
+        );
+      }
+      if (timed &&
+          !stage.isApple &&
+          mounted &&
+          _foreground &&
+          _foregroundGeneration == foregroundGeneration) {
+        // 领取已持久化。动效结束后展示一轮完整的倒计时。
+        final deadline = DateTime.now().add(_game!.bubbleInterval);
+        setState(() => unawaited(_saveBubbleDeadline(_preferences!, deadline)));
+      }
+    } catch (error) {
+      ASLogger.instance.warning('Unable to claim the home reward: $error');
+    } finally {
+      _rewardInProgress = false;
+    }
+  }
+
+  Future<void> _showEarnings(
+    TPHomeStage stage,
+    double amount, {
+    TPHomeStage? treeStage,
+    bool rewardAdCompleted = false,
+  }) => TPDialogs.showHomeEarnings(
+    context,
+    stage: stage,
+    amount: amount,
+    rewardAdCompleted: rewardAdCompleted,
+    paymentIndex: _local.tp_account_seled_index,
+    balanceBounds: _visibleBalanceBounds(),
+    balanceCard: TPHomeBalance(
+      onCash: null,
+      progress: const AlwaysStoppedAnimation<double>(1),
+      rewardStage: stage,
+      startingBalance: stage == TPHomeStage.cash
+          ? _local.tp_dolas_number - amount
+          : null,
+      rollMilliseconds: TPEarningsAnimation.balanceRollMilliseconds,
+    ),
+    tree: widget.showTree
+        ? TPHomeTree.poster(treeStage ?? stage)
+        : const SizedBox.shrink(),
+  );
+
+  /// 在弹窗所在的 Overlay 坐标系中获取首页余额卡的位置。
+  Rect? _visibleBalanceBounds() {
+    final card = _balanceCardKey.currentContext?.findRenderObject();
+    final overlay = Navigator.of(
+      context,
+      rootNavigator: true,
+    ).overlay?.context.findRenderObject();
+    if (card is! RenderBox || !card.hasSize || overlay is! RenderBox) {
+      return null;
+    }
+    final bounds = MatrixUtils.transformRect(
+      card.getTransformTo(overlay),
+      Offset.zero & card.size,
+    );
+    if (!bounds.isFinite || bounds.isEmpty) return null;
+    final RenderObject? viewport = RenderAbstractViewport.maybeOf(card);
+    if (viewport is RenderBox && viewport.hasSize) {
+      final visible = MatrixUtils.transformRect(
+        viewport.getTransformTo(overlay),
+        Offset.zero & viewport.size,
+      );
+      if (bounds.top < visible.top || bounds.bottom > visible.bottom) {
+        return null;
+      }
+    }
+    return bounds;
+  }
+
+  Future<void> _collectBird() async {
+    final preferences = _preferences;
+    if (preferences == null ||
+        widget.isOnboarding ||
+        _birdChestReady ||
+        _birdPhase != _TPBirdPhase.landed ||
+        _rewardInProgress) {
+      return;
+    }
+    _rewardInProgress = true;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _birdCollection.reset();
+    setState(() => _birdPhase = _TPBirdPhase.collecting);
+    try {
+      final count = _birdsCollected + 1;
+      if (!await preferences.setInt(TPHomeProgress.birdsCollectedKey, count)) {
+        throw StateError('Unable to save the golden bird count');
+      }
+      if (!mounted) return;
+      if (!reduceMotion) await _birdCollection.forward().orCancel;
+      if (!mounted) return;
+      setState(() {
+        _birdsCollected = count;
+        _birdPhase = _TPBirdPhase.waiting;
+        if (_birdChestReady) _chestShakeOrigin = _breathing.value;
+      });
+      _syncBird();
+    } on TickerCanceled {
+      // 页面离开时，已保存的收集次数会在下次进入时恢复。
+    } catch (error) {
+      ASLogger.instance.warning('Unable to collect the golden bird: $error');
+      if (mounted) setState(() => _birdPhase = _TPBirdPhase.landed);
+    } finally {
+      _rewardInProgress = false;
+    }
+  }
+
+  Future<void> _claimBirdChest() async {
+    final game = _game;
+    final preferences = _preferences;
+    if (game == null ||
+        preferences == null ||
+        widget.isOnboarding ||
+        !_birdChestReady ||
+        _rewardInProgress) {
+      return;
+    }
+    final stage = TPHomeStage.current(_local);
+    final prize = TPHomeProgress.offer(game, stage);
+    if (prize == null) return;
+    _rewardInProgress = true;
+    try {
+      final settlement = await TPHomeProgress.settleReward(
+        stage,
+        prize,
+        birdChestCount: _birdGoal,
+      );
+      if (!mounted) return;
+      setState(() {
+        _birdsCollected =
+            (preferences.getInt(TPHomeProgress.birdsCollectedKey) ?? 0).clamp(
+              0,
+              _birdGoal,
+            );
+        if (settlement != null) _offerState = null;
+      });
+      _syncBird();
+      if (settlement != null) {
+        await _showEarnings(stage, settlement.displayAmount);
+      }
+    } catch (error) {
+      ASLogger.instance.warning(
+        'Unable to claim the golden bird chest: $error',
+      );
+    } finally {
+      _rewardInProgress = false;
+    }
+  }
+
+  void _maybeShowDailyCheckIn() {
+    final preferences = _preferences;
+    if (!widget.autoCheckIn ||
+        widget.isOnboarding ||
+        _dailyPromptChecked ||
+        _checkIn == null ||
+        !_visible ||
+        preferences == null ||
+        !TPDailyCheckIn.hasStarted(preferences)) {
+      return;
+    }
+    _dailyPromptChecked = true;
+    if (_checkIn!.claimedToday) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _visible) unawaited(_showDailyCheckIn());
+    });
+  }
+
+  bool get _canCheckIn => _checkIn != null && !widget.isOnboarding;
+
+  Future<void> _showDailyCheckIn() async {
+    final preferences = _preferences;
+    final game = _game;
+    if (preferences == null ||
+        game == null ||
+        !_canCheckIn ||
+        _rewardInProgress ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    final checkIn = TPDailyCheckIn.read(preferences, DateTime.now());
+    Future<bool>? pendingClaim;
+    ({TPHomeStage stage, double amount})? reward;
+    Future<bool> claim() async {
+      try {
+        final now = DateTime.now();
+        final day = TPDailyCheckIn.read(preferences, now);
+        if (day.claimedToday) return false;
+        final stage = TPHomeStage.current(_local);
+        final prize = day.day == 7 ? TPHomeProgress.offer(game, stage) : null;
+        if (prize != null) {
+          final settlement = await TPHomeProgress.settleReward(
+            stage,
+            prize,
+            daySevenCheckIn: now,
+          );
+          if (settlement == null) return false;
+          reward = (stage: stage, amount: settlement.displayAmount);
+        } else if (!await TPDailyCheckIn.claim(preferences, now)) {
+          return false;
+        }
+        if (mounted) {
+          setState(() {
+            _checkIn = TPDailyCheckIn.read(preferences, now);
+            if (reward != null) _offerState = null;
+          });
+        }
+        return true;
+      } catch (error) {
+        ASLogger.instance.warning('Unable to claim the home check-in: $error');
+        return false;
+      }
+    }
+
+    _rewardInProgress = true;
+    try {
+      await TPDialogs.showDailyCheckIn(
+        context,
+        day: checkIn.day,
+        completedDays: checkIn.completedDays,
+        onClaim: () =>
+            pendingClaim ??= claim().whenComplete(() => pendingClaim = null),
+      );
+      await pendingClaim;
+      final earned = reward;
+      if (mounted && earned != null) {
+        await _showEarnings(earned.stage, earned.amount);
+      }
+    } finally {
+      _rewardInProgress = false;
+    }
+  }
+
+  void _updateRankOffers(TPRankStealSchedule steals) {
+    final game = _game;
+    final balance = _local.tp_dolas_number;
+    if (game == null || balance == _rankOfferBalance) return;
+    _rankOfferBalance = balance;
+    _rankDollarOffers.clear();
+    for (final player in steals.players) {
+      final amount = game.rankMoneyPrize(balance, random: _random);
+      if (amount != null && amount > 0) _rankDollarOffers[player] = amount;
+    }
+  }
+
+  Future<void> _showRankDetails(TPUserData player, double prize) async {
+    final steals = _rankSteals;
+    if (widget.isOnboarding ||
+        _rewardInProgress ||
+        steals == null ||
+        !steals.canSteal(player) ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    const withdrawals = TPPaymentConfig.withdrawalAmounts;
+    final bulletinAmounts = List.generate(
+      3,
+      (_) => withdrawals[_random.nextInt(withdrawals.length)],
+    );
+    _rewardInProgress = true;
+    try {
+      final approved = await TPDialogs.showRankDetails(
+        context,
+        player: player,
+        bulletinAmounts: bulletinAmounts,
+        rewardDollars: prize,
+        onAdLimit: widget.onDice,
+      );
+      if (approved != true) return;
+      final credited = await TPHomeProgress.grantRankDollars(prize);
+      if (credited <= 0) return;
+      if (identical(_rankSteals, steals)) steals.use(player);
+      if (mounted) {
+        setState(() => _offerState = null);
+        await _showEarnings(
+          TPHomeStage.cash,
+          credited,
+          treeStage: TPHomeStage.current(_local),
+        );
+      }
+    } catch (error) {
+      ASLogger.instance.warning(
+        'Unable to claim the ranked cash reward: $error',
+      );
+    } finally {
+      _rewardInProgress = false;
+    }
+  }
+
+  Future<void> _loadRank() async {
+    final players = await TPUserDataManager.getPSUserData();
+    final steals = await TPRankStealSchedule.load(players);
+    if (!mounted) return;
+    setState(() {
+      _rankSteals = steals;
+      _rankOfferBalance = null;
+      _rankDollarOffers.clear();
+    });
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final isVisible = TickerMode.valuesOf(context).enabled;
+    _visible = isVisible;
+    _ensureBubbleDeadline();
+    _maybeShowDailyCheckIn();
     if (MediaQuery.disableAnimationsOf(context)) {
       _intro.value = 1;
       _breathing.stop();
+      if (_birdPhase == _TPBirdPhase.arriving) _birdFlight.value = 1;
     } else if (!isVisible) {
       _intro.stop();
       _breathing.stop();
@@ -75,62 +659,174 @@ class _TPHomePageState extends State<TPHomePage> with TickerProviderStateMixin {
       if (!_intro.isCompleted && !_intro.isAnimating) _intro.forward();
       if (!_breathing.isAnimating) _breathing.repeat();
     }
+    _syncBird();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _clock?.cancel();
+    _birdTimer?.cancel();
+    _rankSteals?.checkpoint();
+    _rankSchedule.dispose();
     _intro.dispose();
     _breathing.dispose();
+    _birdFlight.dispose();
+    _birdCollection.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _local,
+    builder: (context, child) => _buildHome(),
+  );
+
+  Widget _buildHome() {
+    final stage = TPHomeStage.current(_local);
+    final steals = _rankSteals;
+    _updateOffers(stage);
+    if (steals != null) _updateRankOffers(steals);
     return ColoredBox(
       color: TPHomePage.backgroundColor,
       child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          key: const PageStorageKey('tp-home-scroll'),
-          child: Center(
+        builder: (context, constraints) {
+          final contentWidth = math.min(constraints.maxWidth, 450.0);
+          Widget fitWidth(Widget child) => Center(
             child: SizedBox(
-              width: math.min(constraints.maxWidth, 450),
+              width: contentWidth,
               child: FittedBox(
                 fit: BoxFit.fitWidth,
                 alignment: Alignment.topCenter,
-                child: SizedBox(
-                  width: 375,
-                  child: Column(
-                    children: [
-                      TPHomeHeader(
-                        onCash: widget.onCash,
-                        progress: _balanceProgress,
-                      ),
-                      const SizedBox(height: 7),
-                      _TPHomeGarden(
-                        onDice: widget.onDice,
-                        onQuiz: widget.onQuiz,
-                        showTree: widget.showTree,
-                        intro: _intro,
-                        breathing: _breathing,
-                      ),
-                      _TPHomeReward(progress: _rewardProgress),
-                      const SizedBox(height: 3),
-                      const _TPHomePodium(),
-                      const SizedBox(height: 5),
-                      const _TPHomeRankRow(rank: 4),
-                      const SizedBox(height: 5),
-                      const _TPHomeRankRow(rank: 5),
-                      const SizedBox(height: 5),
-                      const _TPHomeRankRow(rank: 6),
-                      const SizedBox(height: 10),
-                    ],
-                  ),
-                ),
+                child: SizedBox(width: 375, child: child),
               ),
             ),
-          ),
-        ),
+          );
+
+          return CustomScrollView(
+            key: const PageStorageKey('tp-home-scroll'),
+            slivers: [
+              SliverToBoxAdapter(
+                child: fitWidth(
+                  _buildOverview(stage, contentWidth / 375, steals),
+                ),
+              ),
+              if (steals != null)
+                SliverList.builder(
+                  itemCount: steals.players.length - 3,
+                  itemBuilder: (context, index) {
+                    final player = steals.players[index + 3];
+                    final reward = steals.canSteal(player)
+                        ? _rankDollarOffers[player]
+                        : null;
+                    return fitWidth(
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: 5,
+                          bottom: index == steals.players.length - 4 ? 10 : 0,
+                        ),
+                        child: Center(
+                          child: _TPHomeRankRow(
+                            rank: index + 4,
+                            player: player,
+                            rewardDollars: reward,
+                            handMotion: _breathing,
+                            onTap: reward == null
+                                ? null
+                                : () => unawaited(
+                                    _showRankDetails(player, reward),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  Widget _buildOverview(
+    TPHomeStage stage,
+    double scale,
+    TPRankStealSchedule? steals,
+  ) {
+    final birdLanded = _birdPhase == _TPBirdPhase.landed;
+    final collecting = _birdPhase == _TPBirdPhase.collecting;
+    final birdVisible =
+        birdLanded || collecting || _birdPhase == _TPBirdPhase.arriving;
+    final firstBird =
+        _preferences?.containsKey(TPHomeProgress.birdsCollectedKey) == false;
+    final chestReady = _birdChestReady && !widget.isOnboarding;
+    return Column(
+      children: [
+        Stack(
+          children: [
+            Column(
+              children: [
+                TPHomeHeader(
+                  balanceKey: _balanceCardKey,
+                  onCash: widget.onCash,
+                  progress: _balanceProgress,
+                  showHomeStage: true,
+                ),
+                const SizedBox(height: 7),
+                _TPHomeGarden(
+                  onDice: widget.onDice,
+                  onQuiz: widget.onQuiz,
+                  showTree: widget.showTree,
+                  intro: _intro,
+                  breathing: _breathing,
+                  stage: stage,
+                  offers: _offers,
+                  cooldown: _bubbleWaiting,
+                  checkIn: _checkIn,
+                  onCheckIn: _canCheckIn
+                      ? () => unawaited(_showDailyCheckIn())
+                      : null,
+                  onClaim: _claimBubble,
+                ),
+                _TPHomeReward(
+                  progress: _rewardProgress,
+                  breathing: _breathing,
+                  shakeOrigin: _chestShakeOrigin,
+                  collected: _birdsCollected,
+                  goal: _birdGoal,
+                  showHint: birdLanded || chestReady,
+                  onChest: chestReady
+                      ? () => unawaited(_claimBirdChest())
+                      : null,
+                ),
+              ],
+            ),
+            if (birdVisible && !widget.isOnboarding && scale > 0)
+              Positioned.fill(
+                child: _TPHomeBird(
+                  flight: collecting ? _birdCollection : _birdFlight,
+                  scale: scale,
+                  progressFraction: collecting
+                      ? _birdsCollected / _birdGoal
+                      : null,
+                  guide: birdLanded && firstBird ? _breathing : null,
+                  onTap: birdLanded ? () => unawaited(_collectBird()) : null,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        if (steals != null)
+          _TPHomePodium(
+            players: steals.players,
+            handMotion: _breathing,
+            rewardFor: (player) =>
+                steals.canSteal(player) ? _rankDollarOffers[player] : null,
+            onTap: (player, amount) =>
+                unawaited(_showRankDetails(player, amount)),
+          ),
+      ],
     );
   }
 }
@@ -140,12 +836,16 @@ String _tpHomeAsset(String name) => 'assets/image/home/tp_home_$name.png';
 class TPHomeHeader extends StatelessWidget {
   const TPHomeHeader({
     super.key,
+    this.balanceKey,
     this.onCash,
     this.progress = const AlwaysStoppedAnimation<double>(1),
+    this.showHomeStage = false,
   });
 
   final VoidCallback? onCash;
+  final Key? balanceKey;
   final Animation<double> progress;
+  final bool showHomeStage;
 
   @override
   Widget build(BuildContext context) {
@@ -158,7 +858,12 @@ class TPHomeHeader extends StatelessWidget {
             child: TPHomeSettings(),
           ),
         ),
-        _TPHomeBalance(onCash: onCash, progress: progress),
+        TPHomeBalance(
+          key: balanceKey,
+          onCash: onCash,
+          progress: progress,
+          showHomeStage: showHomeStage,
+        ),
       ],
     );
   }
@@ -180,13 +885,6 @@ class TPHomeSettings extends StatelessWidget {
           color: Colors.white,
           border: Border.all(color: const Color(0xFFE7E9EF)),
           borderRadius: radius,
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x26000000),
-              blurRadius: 4,
-              offset: Offset(0, 1),
-            ),
-          ],
         ),
         child: Semantics(
           button: true,
@@ -218,184 +916,276 @@ class TPHomeSettings extends StatelessWidget {
   }
 }
 
-class _TPHomeBalance extends StatelessWidget {
-  const _TPHomeBalance({required this.onCash, required this.progress});
+class TPHomeBalance extends StatelessWidget {
+  const TPHomeBalance({
+    super.key,
+    required this.onCash,
+    required this.progress,
+    this.showHomeStage = false,
+    this.rewardStage,
+    this.startingBalance,
+    this.rollMilliseconds = 1000,
+  });
 
   final VoidCallback? onCash;
   final Animation<double> progress;
+  final bool showHomeStage;
+  final TPHomeStage? rewardStage;
+  final double? startingBalance;
+  final int rollMilliseconds;
 
   @override
   Widget build(BuildContext context) {
+    return TPDollarBalance.builder(
+      startingBalance: startingBalance,
+      rollMilliseconds: rollMilliseconds,
+      builder: (context, amount) =>
+          _buildCard(TPLocalProvider.instance, amount),
+    );
+  }
+
+  Widget _buildCard(TPLocalProvider local, double amount) {
     const radius = BorderRadius.all(Radius.circular(12));
-    return SizedBox(
-      width: 375,
-      height: 101,
-      child: Stack(
-        children: [
-          Positioned(
-            left: 15,
-            top: 0,
-            width: 345,
-            height: 101,
-            child: DecoratedBox(
-              decoration: const BoxDecoration(
-                borderRadius: radius,
-                gradient: LinearGradient(
-                  colors: [Color(0xFF286DF9), Color(0xFF0A48B2)],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Color(0x26000000),
-                    blurRadius: 4,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: radius,
-                child: TPImg(name: _tpHomeAsset('card_pattern')),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 11,
-            top: 49,
-            width: 6,
-            height: 6,
-            child: Transform.rotate(
-              angle: math.pi / 4,
-              child: const ColoredBox(color: Color(0xFF16438D)),
-            ),
-          ),
-          Positioned(
-            left: 10,
-            top: 10,
-            width: 56,
-            height: 42,
-            child: DecoratedBox(
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(4),
-                  topRight: Radius.circular(4),
-                  bottomRight: Radius.circular(4),
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 8, 4),
-                child: TPImg(name: _tpHomeAsset('paypal')),
-              ),
-            ),
-          ),
-          const Positioned(
-            left: 76,
-            top: 17,
-            width: 132,
-            height: 34,
-            child: TPFitText(
-              span: TextSpan(
-                style: TextStyle(color: Colors.white, height: 1),
-                children: [
-                  TextSpan(
-                    text: '\$',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-                  ),
-                  TextSpan(
-                    text: '999.75',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Positioned(
-            left: 227,
-            top: 16,
-            width: 113,
-            height: 30,
-            child: Material(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(35),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onCash,
-                child: const TPText(
-                  text: 'Withdraw',
-                  size: 14,
-                  color: Color(0xFF1361F7),
-                  weight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 24,
-            right: 24,
-            top: 60,
-            height: 16,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFF0038A1),
-                border: Border.all(color: const Color(0x40336ED4)),
-                borderRadius: BorderRadius.circular(30),
-              ),
-              child: AnimatedBuilder(
-                animation: progress,
-                builder: (context, child) {
-                  final value = progress.value;
-                  return Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Positioned(
-                        key: const ValueKey('tp-home-balance-fill'),
-                        left: 2,
-                        width: 294 * value,
-                        top: 2,
-                        bottom: 2,
-                        child: const DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Color(0xFF28BEF9),
-                            borderRadius: BorderRadius.all(Radius.circular(37)),
-                          ),
-                        ),
-                      ),
-                      TPStrokeText(
-                        text: '${(92 * value).round()}%',
-                        size: 14,
-                        color: Colors.white,
-                        skColor: const Color(0xFF0038A1),
-                        skWidth: 1,
-                        weight: FontWeight.w500,
+    final stage =
+        rewardStage ??
+        (showHomeStage ? TPHomeStage.current(local) : TPHomeStage.cash);
+    final gold = stage == TPHomeStage.goldApple;
+    final isApple = stage == TPHomeStage.redApple || gold;
+    final goal = gold
+        ? TPHomeProgress.goldAppleGoal
+        : TPHomeProgress.redAppleGoal;
+    final apples = local.tp_pig_level_index.clamp(0.0, goal.toDouble());
+    String count(double value) => value.toStringAsFixed(value % 1 == 0 ? 0 : 2);
+    final cashGoal = TPPaymentConfig.money(
+      TPPaymentConfig.firstWithdrawalAmount,
+      decimals: 0,
+    );
+    final balance = TPPaymentConfig.money(amount);
+    final cashApp =
+        TPPaymentConfig.paymentIndex(local.tp_account_seled_index) == 1;
+    final logo = switch (stage) {
+      TPHomeStage.cash =>
+        cashApp
+            ? 'assets/image/cash/tp_cash_cashapp_idle.png'
+            : _tpHomeAsset('paypal'),
+      TPHomeStage.withdrawal => _tpHomeAsset('rank_avatar'),
+      TPHomeStage.redApple => 'assets/image/dialog/event/red_apple.png',
+      TPHomeStage.goldApple => 'assets/image/dialog/event/gold_apple.png',
+    };
+    final remaining = count(goal - apples);
+    final footer = switch (stage) {
+      TPHomeStage.cash => 'Current earnings $balance / $cashGoal',
+      TPHomeStage.redApple =>
+        'Only $remaining apples left —Cashout is almost ready!',
+      TPHomeStage.withdrawal => 'Complete your withdrawal task to continue.',
+      TPHomeStage.goldApple =>
+        '$remaining golden apples left — Can’t wait to withdraw!',
+    };
+    final fraction = switch (stage) {
+      TPHomeStage.cash =>
+        (amount / TPPaymentConfig.firstWithdrawalAmount).clamp(0.0, 1.0),
+      TPHomeStage.withdrawal => 0.0,
+      _ => apples / goal,
+    };
+    final colors = switch (stage) {
+      TPHomeStage.redApple => const [Color(0xFFEB785D), Color(0xFFBA392E)],
+      TPHomeStage.goldApple => const [Color(0xFFEAA433), Color(0xFF96621F)],
+      TPHomeStage.cash when cashApp => const [
+        Color(0xFF219B56),
+        Color(0xFF10643A),
+      ],
+      _ => const [Color(0xFF286DF9), Color(0xFF0A48B2)],
+    };
+    const balanceStyle = TextStyle(
+      color: Colors.white,
+      height: 1,
+      fontSize: 28,
+      fontWeight: FontWeight.bold,
+    );
+
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: const ValueKey('tp-home-earnings'),
+        onTap: onCash,
+        child: SizedBox(
+          width: 375,
+          height: 101,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 15,
+                right: 15,
+                top: 0,
+                bottom: 0,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: LinearGradient(colors: colors),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x26000000),
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
                       ),
                     ],
-                  );
-                },
-              ),
-            ),
-          ),
-          const Positioned(
-            left: 24,
-            top: 81,
-            width: 289,
-            height: 17,
-            child: TPFitText(
-              span: TextSpan(
-                style: TextStyle(fontSize: 12, color: Color(0xFFF9F9F9)),
-                children: [
-                  TextSpan(text: 'Only '),
-                  TextSpan(
-                    text: '\$.025',
-                    style: TextStyle(
-                      color: Color(0xFFFFF600),
-                      fontWeight: FontWeight.bold,
-                    ),
                   ),
-                  TextSpan(text: ' more to withdraw \$1000 !'),
-                ],
+                  child: ClipRRect(
+                    borderRadius: radius,
+                    child: TPImg(name: _tpHomeAsset('card_pattern')),
+                  ),
+                ),
               ),
-            ),
+              Positioned(
+                left: 10,
+                top: 10,
+                width: 56,
+                height: 42,
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: radius,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: TPImg(name: logo, fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 76,
+                top: 15,
+                width: 140,
+                height: 37,
+                child: isApple
+                    ? Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TPText(
+                            text: gold ? 'Golden Apple Tree' : 'Red Apple Tree',
+                            size: 10,
+                            color: Colors.white,
+                            weight: FontWeight.w600,
+                          ),
+                          TPText(
+                            text: '${count(apples)} / $goal',
+                            size: 18,
+                            color: Colors.white,
+                            weight: FontWeight.bold,
+                          ),
+                        ],
+                      )
+                    : stage == TPHomeStage.withdrawal
+                    ? TPText(
+                        text: TPPaymentConfig.money(
+                          TPPaymentConfig.withdrawalAmounts[local
+                              .tp_tx_ing_number
+                              .clamp(
+                                0,
+                                TPPaymentConfig.withdrawalAmounts.length - 1,
+                              )],
+                          decimals: 0,
+                        ),
+                        size: 24,
+                        color: Colors.white,
+                        weight: FontWeight.bold,
+                      )
+                    : TPDollarBalance.label(
+                        amount,
+                        style: balanceStyle,
+                        dollarStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+              ),
+              Positioned(
+                left: 227,
+                top: 16,
+                width: 113,
+                height: 30,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(35),
+                  ),
+                  child: TPText(
+                    text: stage == TPHomeStage.withdrawal
+                        ? 'In Progress'
+                        : 'Withdraw',
+                    size: 14,
+                    color: Color(0xFF1361F7),
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 24,
+                right: 24,
+                top: 60,
+                height: 16,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0x55000000),
+                    borderRadius: BorderRadius.circular(30),
+                  ),
+                  child: AnimatedBuilder(
+                    animation: progress,
+                    builder: (context, child) {
+                      final value = progress.value * fraction;
+                      return Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Positioned(
+                            key: const ValueKey('tp-home-balance-fill'),
+                            left: 2,
+                            width: 323 * value,
+                            top: 2,
+                            bottom: 2,
+                            child: const DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Color(0xFF28BEF9),
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(37),
+                                ),
+                              ),
+                            ),
+                          ),
+                          TPStrokeText(
+                            text: stage == TPHomeStage.withdrawal
+                                ? 'Pending'
+                                : '${(100 * value).round()}%',
+                            size: 14,
+                            color: Colors.white,
+                            skColor: colors.last,
+                            skWidth: 1,
+                            weight: FontWeight.w500,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 24,
+                right: 24,
+                top: 81,
+                height: 17,
+                child: TPFitText(
+                  span: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFF9F9F9),
+                    ),
+                    text: footer,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -408,6 +1198,12 @@ class _TPHomeGarden extends StatelessWidget {
     required this.showTree,
     required this.intro,
     required this.breathing,
+    required this.stage,
+    required this.offers,
+    required this.cooldown,
+    required this.checkIn,
+    required this.onCheckIn,
+    required this.onClaim,
   });
 
   final VoidCallback? onDice;
@@ -415,16 +1211,69 @@ class _TPHomeGarden extends StatelessWidget {
   final bool showTree;
   final Animation<double> intro;
   final Animation<double> breathing;
+  final TPHomeStage stage;
+  final List<double?> offers;
+  final Duration cooldown;
+  final TPDailyCheckIn? checkIn;
+  final VoidCallback? onCheckIn;
+  final Future<void> Function(TPHomeStage, double, {required bool timed})
+  onClaim;
 
   static const _moneyColor = Color(0xFF0FA669);
   static const _firstBubbleDelay = 180;
   static const _bubbleStagger = 360;
   static const _bubbleEntranceDuration = 320;
+  static const height = 238.0;
 
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final motion = Listenable.merge([intro, breathing]);
+
+    final appleAsset = TPHomeProgress.appleAsset(stage);
+    _TPHomeShortcut rewardBubble(int index, {bool timed = false}) {
+      final amount = offers[index];
+      final locked = timed && cooldown > Duration.zero;
+      final seconds = (cooldown.inMilliseconds + 999) ~/ 1000;
+      final time = [
+        seconds ~/ 3600,
+        seconds ~/ 60 % 60,
+        seconds % 60,
+      ].map((part) => part.toString().padLeft(2, '0')).join(':');
+      return _TPHomeShortcut(
+        icon: 'cash',
+        image: appleAsset,
+        iconSize: appleAsset == null ? const Size(35, 34) : const Size(29, 29),
+        dimmed: locked,
+        label: amount == null
+            ? null
+            : TPHomeProgress.rewardLabel(stage, amount),
+        labelTop: 56,
+        labelColor: switch (stage) {
+          TPHomeStage.redApple => const Color(0xFFB5322B),
+          TPHomeStage.goldApple => const Color(0xFF996718),
+          _ => _moneyColor,
+        },
+        decoration: locked
+            ? Positioned(
+                top: 24,
+                left: 7,
+                width: 59,
+                child: TPText(
+                  text: time,
+                  size: 10,
+                  color: const Color(0xFF1D1A32),
+                  weight: FontWeight.w500,
+                ),
+              )
+            : timed
+            ? null
+            : const Positioned(left: 44, top: -1, child: TPAdBadge()),
+        onTap: locked || amount == null
+            ? null
+            : () => unawaited(onClaim(stage, amount, timed: timed)),
+      );
+    }
 
     Widget bubble({
       required int order,
@@ -475,7 +1324,7 @@ class _TPHomeGarden extends StatelessWidget {
     }
 
     return SizedBox(
-      height: 225,
+      height: height,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -532,122 +1381,323 @@ class _TPHomeGarden extends StatelessWidget {
               onTap: onQuiz,
             ),
           ),
-          bubble(
-            order: 2,
-            left: 6,
-            top: 88,
-            child: const _TPHomeShortcut(
-              icon: 'cash',
-              iconSize: Size(35, 34),
-              label: '\$10',
-              labelColor: _moneyColor,
-              labelTop: 43,
-              decoration: Positioned(
-                left: 44,
-                top: -1,
-                child: _TPHomeAdBadge(),
-              ),
-            ),
-          ),
+          bubble(order: 2, left: 6, top: 88, child: rewardBubble(0)),
           bubble(
             order: 3,
             left: 294,
             top: 79,
-            child: const _TPHomeShortcut(
+            child: _TPHomeShortcut(
               icon: 'calendar',
-              iconSize: Size(29, 30),
-              decoration: _TPHomeCalendarDecoration(),
+              iconSize: const Size(29, 30),
+              decoration: _TPHomeCalendarDecoration(
+                day: checkIn?.day ?? 1,
+                showBadge: onCheckIn != null && checkIn?.claimedToday == false,
+              ),
+              onTap: onCheckIn,
             ),
           ),
           bubble(
             order: 4,
             left: 35.5,
             top: 158,
-            child: const _TPHomeShortcut(
-              icon: 'cash',
-              iconSize: Size(35, 34),
-              opacity: 0.30,
-              label: '\$50',
-              labelColor: _moneyColor,
-              labelTop: 42,
-              decoration: Positioned(
-                top: 24,
-                left: 7,
-                width: 59,
-                child: TPText(
-                  text: '12:00:05',
-                  size: 10,
-                  color: Color(0xFF1D1A32),
-                  weight: FontWeight.w500,
-                ),
-              ),
-            ),
+            child: rewardBubble(2, timed: true),
           ),
-          bubble(
-            order: 5,
-            left: 269,
-            top: 158,
-            child: const _TPHomeShortcut(
-              icon: 'cash',
-              iconSize: Size(35, 34),
-              label: '\$80',
-              labelColor: _moneyColor,
-              labelTop: 44,
-            ),
-          ),
+          bubble(order: 5, left: 269, top: 158, child: rewardBubble(1)),
         ],
       ),
     );
   }
 }
 
+class _TPHomeBird extends StatelessWidget {
+  const _TPHomeBird({
+    required this.flight,
+    required this.scale,
+    this.progressFraction,
+    this.guide,
+    this.onTap,
+  });
+
+  final Animation<double> flight;
+  final double scale;
+  final double? progressFraction;
+  final Animation<double>? guide;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final rewardTop = constraints.maxHeight - _TPHomeReward.height;
+      final gardenLanding = Offset(114, rewardTop - _TPHomeGarden.height + 162);
+      final fraction = progressFraction;
+      final collecting = fraction != null;
+      final start = collecting ? gardenLanding : Offset(8 / scale, 50 / scale);
+      final landing = collecting
+          ? Offset(0, rewardTop) +
+                _TPHomeReward.markerCenter(fraction) -
+                const Offset(28, 29)
+          : gardenLanding;
+      final departure =
+          start +
+          (collecting
+              ? Offset((landing.dx - start.dx) * .28, -18)
+              : const Offset(82, -12));
+      final approach =
+          landing +
+          (collecting ? const Offset(0, -38) : const Offset(-26, -72));
+
+      return AnimatedBuilder(
+        animation: flight,
+        builder: (context, _) {
+          final elapsed = flight.value;
+          final progress = Curves.easeOutQuad.transform(elapsed);
+          final remaining = 1 - progress;
+          final position =
+              start * math.pow(remaining, 3).toDouble() +
+              departure * (3 * remaining * remaining * progress) +
+              approach * (3 * remaining * progress * progress) +
+              landing * math.pow(progress, 3).toDouble();
+          final wingStrength =
+              1 -
+              const Interval(
+                .75,
+                1,
+                curve: Curves.easeInOut,
+              ).transform(elapsed);
+          final flapPhase = elapsed * (collecting ? 3 : 6) * 2 * math.pi;
+          final height = position.dy + 2.5 * math.sin(flapPhase) * wingStrength;
+          final tilt = (-.10 + .22 * progress) * wingStrength;
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: position.dx,
+                top: height,
+                width: 56,
+                height: 58,
+                child: Transform.scale(
+                  scale: collecting
+                      ? 1 - .65 * Curves.easeIn.transform(elapsed)
+                      : 1,
+                  child: Transform.rotate(
+                    angle: tilt,
+                    child: IgnorePointer(
+                      ignoring: onTap == null,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          key: const ValueKey('tp-home-collect-bird'),
+                          onTap: onTap,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            alignment: Alignment.center,
+                            children: [
+                              if (wingStrength > 0)
+                                Positioned(
+                                  left: 3,
+                                  top: 27,
+                                  child: Opacity(
+                                    opacity: wingStrength,
+                                    child: Transform.rotate(
+                                      angle:
+                                          (.12 +
+                                              .63 * math.cos(flapPhase + .4)) *
+                                          wingStrength,
+                                      alignment: const Alignment(.9, .05),
+                                      child: const CustomPaint(
+                                        size: Size(27, 15),
+                                        painter: _TPBirdWingPainter(far: true),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              const TPImg(
+                                key: ValueKey('tp-home-bird-sprite'),
+                                name: 'assets/image/home/tp_home_bird.png',
+                                width: 48,
+                                height: 57,
+                                fit: BoxFit.contain,
+                              ),
+                              if (wingStrength > 0)
+                                Positioned(
+                                  left: 1,
+                                  top: 28,
+                                  child: Opacity(
+                                    opacity: wingStrength,
+                                    child: Transform.rotate(
+                                      key: const ValueKey('tp-home-bird-wing'),
+                                      angle:
+                                          (.14 + .77 * math.cos(flapPhase)) *
+                                          wingStrength,
+                                      alignment: const Alignment(.9, .05),
+                                      child: const CustomPaint(
+                                        size: Size(29, 17),
+                                        painter: _TPBirdWingPainter(),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (guide case final animation?)
+                Positioned(
+                  left: position.dx + 40,
+                  top: height + 35,
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: animation,
+                      child: const TPImg(
+                        key: ValueKey('tp-home-bird-tap-guide'),
+                        name:
+                            'assets/image/onboarding/06_10/tp_onboarding_06_tap_hand.png',
+                        width: 38,
+                        height: 34,
+                        fit: BoxFit.contain,
+                      ),
+                      builder: (context, child) {
+                        final tap =
+                            (1 - math.cos(2 * math.pi * animation.value)) / 2;
+                        return Transform.translate(
+                          offset: Offset(-6 * tap, -7 * tap),
+                          child: child,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}
+
+class _TPBirdWingPainter extends CustomPainter {
+  const _TPBirdWingPainter({this.far = false});
+
+  final bool far;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 29, size.height / 17);
+    final wing = Path()
+      ..moveTo(27, 5)
+      ..cubicTo(22, 1, 14, 0, 4, 1)
+      ..quadraticBezierTo(-1, 1, 2, 5)
+      ..quadraticBezierTo(4, 8, 9, 9)
+      ..quadraticBezierTo(5, 9, 6, 11)
+      ..quadraticBezierTo(8, 14, 15, 14)
+      ..quadraticBezierTo(12, 15, 14, 16)
+      ..cubicTo(20, 18, 28, 13, 28, 9)
+      ..quadraticBezierTo(29, 7, 27, 5)
+      ..close();
+    canvas.drawPath(
+      wing,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: far
+              ? const [Color(0xFFFFD953), Color(0xFFE79514)]
+              : const [Color(0xFFFFE374), Color(0xFFF7A616)],
+        ).createShader(const Rect.fromLTWH(0, 0, 29, 17)),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _TPBirdWingPainter oldDelegate) =>
+      far != oldDelegate.far;
+}
+
 class _TPHomeShortcut extends StatelessWidget {
   const _TPHomeShortcut({
     required this.icon,
     required this.iconSize,
+    this.image,
     this.label,
     this.labelColor = const Color(0xFF383F38),
     this.labelTop = 42,
-    this.opacity = 1.0,
+    this.dimmed = false,
     this.decoration,
     this.onTap,
   });
 
   final String icon;
   final Size iconSize;
+  final String? image;
   final String? label;
   final Color labelColor;
   final double labelTop;
-  final double opacity;
+  final bool dimmed;
   final Widget? decoration;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final artwork = Stack(
+      children: [
+        Positioned(
+          left: 7,
+          top: 0,
+          width: 58.33,
+          height: 58.33,
+          child: TPImg(name: _tpHomeAsset('button_back')),
+        ),
+        Positioned(
+          left: (72 - iconSize.width) / 2,
+          top: 30 - iconSize.height / 2,
+          child: TPImg(
+            name: image ?? _tpHomeAsset(icon),
+            width: iconSize.width,
+            height: iconSize.height,
+          ),
+        ),
+      ],
+    );
     final art = SizedBox(
       width: 72,
-      height: 68,
+      height: label == null ? 68 : math.max(68, labelTop + 17),
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          Positioned(
-            left: 7,
-            top: 0,
-            width: 58.33,
-            height: 58.33,
-            child: TPImg(name: _tpHomeAsset('button_back')),
-          ),
-          Positioned(
-            left: (72 - iconSize.width) / 2,
-            top: 29 - iconSize.height / 2 + 1,
-            child: Opacity(
-              opacity: opacity,
-              child: TPImg(
-                name: _tpHomeAsset(icon),
-                width: iconSize.width,
-                height: iconSize.height,
-              ),
-            ),
+          Positioned.fill(
+            child: dimmed
+                ? ColorFiltered(
+                    colorFilter: const ColorFilter.matrix([
+                      .21,
+                      .72,
+                      .07,
+                      0,
+                      0,
+                      .21,
+                      .72,
+                      .07,
+                      0,
+                      0,
+                      .21,
+                      .72,
+                      .07,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      .65,
+                      0,
+                    ]),
+                    child: artwork,
+                  )
+                : artwork,
           ),
           if (label case final label?)
             Positioned(
@@ -682,18 +1732,22 @@ class _TPHomeShortcut extends StatelessWidget {
 }
 
 class _TPHomeCalendarDecoration extends StatelessWidget {
-  const _TPHomeCalendarDecoration();
+  const _TPHomeCalendarDecoration({required this.day, required this.showBadge});
+
+  final int day;
+  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
     return Positioned.fill(
       child: Stack(
         children: [
-          Positioned(
-            left: 49,
-            top: 4,
-            child: TPImg(name: _tpHomeAsset('calendar_badge'), size: 20),
-          ),
+          if (showBadge)
+            Positioned(
+              left: 49,
+              top: 4,
+              child: TPImg(name: _tpHomeAsset('calendar_badge'), size: 20),
+            ),
           Positioned(
             left: 7,
             top: 48,
@@ -705,19 +1759,19 @@ class _TPHomeCalendarDecoration extends StatelessWidget {
                 border: Border.all(color: const Color(0xFFF1F1F1)),
                 borderRadius: BorderRadius.circular(18),
               ),
-              child: const TPFitText(
+              child: TPFitText(
                 align: TextAlign.center,
                 span: TextSpan(
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: Color(0xFF383F38),
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
                   ),
                   children: [
-                    TextSpan(text: 'Day '),
+                    const TextSpan(text: 'Day '),
                     TextSpan(
-                      text: '01',
-                      style: TextStyle(color: Color(0xFFFD6D28)),
+                      text: day.toString().padLeft(2, '0'),
+                      style: const TextStyle(color: Color(0xFFFD6D28)),
                     ),
                   ],
                 ),
@@ -730,57 +1784,35 @@ class _TPHomeCalendarDecoration extends StatelessWidget {
   }
 }
 
-class _TPHomeAdBadge extends StatelessWidget {
-  const _TPHomeAdBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 22,
-      height: 21,
-      child: Stack(
-        children: [
-          TPImg(name: _tpHomeAsset('ad'), width: 22, height: 21),
-          Positioned(
-            left: 1,
-            right: 1,
-            bottom: 1,
-            height: 12,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white, width: 0.6),
-                borderRadius: const BorderRadius.vertical(
-                  bottom: Radius.circular(3),
-                ),
-                gradient: const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0xFF28B1E3), Color(0xFF00FFE5)],
-                ),
-              ),
-              child: const TPText(
-                text: 'AD',
-                size: 10,
-                color: Color(0xFF153842),
-                weight: FontWeight.w900,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _TPHomeReward extends StatelessWidget {
-  const _TPHomeReward({required this.progress});
+  const _TPHomeReward({
+    required this.progress,
+    required this.breathing,
+    required this.shakeOrigin,
+    required this.collected,
+    required this.goal,
+    required this.showHint,
+    required this.onChest,
+  });
+
+  static const height = 59.0;
+  static Offset markerCenter(double fraction) =>
+      Offset(32.5 + 205 * fraction, 25.5);
 
   final Animation<double> progress;
+  final Animation<double> breathing;
+  final double shakeOrigin;
+  final int collected;
+  final int goal;
+  final bool showHint;
+  final VoidCallback? onChest;
 
   @override
   Widget build(BuildContext context) {
+    final fraction = (collected / goal).clamp(0.0, 1.0);
+    final animate = !MediaQuery.disableAnimationsOf(context);
     return SizedBox(
-      height: 59,
+      height: height,
       child: Stack(
         children: [
           Positioned(
@@ -818,61 +1850,81 @@ class _TPHomeReward extends StatelessWidget {
           Positioned(
             left: 24,
             top: 15,
-            width: 137,
+            width: 226,
             height: 21,
-            child: AnimatedBuilder(
-              animation: progress,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: fraction),
+              duration: animate
+                  ? const Duration(milliseconds: 440)
+                  : Duration.zero,
+              curve: Curves.easeOutCubic,
               child: TPImg(name: _tpHomeAsset('bird'), width: 17, height: 21),
-              builder: (context, bird) {
-                final value = progress.value;
-                return Stack(
-                  children: [
-                    Positioned(
-                      key: const ValueKey('tp-home-reward-fill'),
-                      left: 9,
-                      top: 10,
-                      width: 124 * value,
-                      height: 5,
-                      child: const DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Color(0xFF10CF82),
-                          borderRadius: BorderRadius.all(Radius.circular(41)),
+              builder: (context, target, bird) => AnimatedBuilder(
+                animation: progress,
+                child: bird,
+                builder: (context, bird) {
+                  final value = progress.value * target;
+                  return Stack(
+                    children: [
+                      Positioned(
+                        key: const ValueKey('tp-home-reward-fill'),
+                        left: 9,
+                        top: 10,
+                        width: 209 * value,
+                        height: 5,
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Color(0xFF10CF82),
+                            borderRadius: BorderRadius.all(Radius.circular(41)),
+                          ),
                         ),
                       ),
-                    ),
-                    Positioned(
-                      key: const ValueKey('tp-home-reward-bird'),
-                      left: 120 * value,
-                      top: 0,
-                      child: bird!,
-                    ),
-                  ],
-                );
-              },
+                      Positioned(
+                        key: const ValueKey('tp-home-reward-bird'),
+                        left: markerCenter(value).dx - 32.5,
+                        top: 0,
+                        child: bird!,
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
-          const Positioned(
+          Positioned(
+            left: 250,
+            top: 19,
+            width: 26,
+            height: 16,
+            child: TPText(
+              text: '$collected/$goal',
+              size: 9,
+              color: const Color(0xFF574762),
+              weight: FontWeight.w500,
+            ),
+          ),
+          Positioned(
             left: 32,
             top: 37,
-            width: 188,
+            width: 212,
             height: 17,
             child: TPFitText(
               span: TextSpan(
-                style: TextStyle(
+                style: const TextStyle(
                   color: Colors.black,
                   fontSize: 10,
                   fontStyle: FontStyle.italic,
                 ),
                 children: [
-                  TextSpan(text: 'Collect  '),
+                  const TextSpan(text: 'Collect '),
                   TextSpan(
-                    text: '65%',
-                    style: TextStyle(
+                    text: '${(fraction * 100).round()}%',
+                    style: const TextStyle(
                       color: Color(0xFF129272),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  TextSpan(text: '  Golden Bird to claim your reward'),
+                  const TextSpan(text: ' Golden Bird to claim your reward'),
                 ],
               ),
             ),
@@ -880,26 +1932,63 @@ class _TPHomeReward extends StatelessWidget {
           Positioned(
             left: 276,
             top: 0,
-            child: TPImg(name: _tpHomeAsset('chest'), width: 56, height: 48),
-          ),
-          Positioned(
-            left: 247,
-            top: 40,
-            width: 99,
-            height: 12,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFFEED6FF),
-                borderRadius: BorderRadius.circular(43),
-              ),
-              child: const TPText(
-                text: 'Reward ready to claim',
-                size: 8,
-                color: Color(0xFF574762),
-                weight: FontWeight.w500,
+            child: IgnorePointer(
+              ignoring: onChest == null,
+              child: AnimatedBuilder(
+                animation: breathing,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: const ValueKey('tp-home-bird-chest'),
+                    onTap: onChest,
+                    child: TPImg(
+                      name: _tpHomeAsset('chest'),
+                      width: 56,
+                      height: 48,
+                    ),
+                  ),
+                ),
+                builder: (context, chest) {
+                  final phase = const Interval(
+                    0,
+                    .28,
+                  ).transform((breathing.value - shakeOrigin) % 1);
+                  final angle = animate && onChest != null
+                      ? .15 *
+                            math.sin(math.pi * phase) *
+                            math.sin(6 * math.pi * phase)
+                      : 0.0;
+                  return Transform.rotate(
+                    key: const ValueKey('tp-home-bird-chest-shake'),
+                    angle: angle,
+                    alignment: Alignment.bottomCenter,
+                    child: chest,
+                  );
+                },
               ),
             ),
           ),
+          if (showHint)
+            const Positioned(
+              left: 245,
+              bottom: 7,
+              width: 100,
+              height: 12,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Color(0xFFEED6FF),
+                    borderRadius: BorderRadius.all(Radius.circular(8)),
+                  ),
+                  child: TPText(
+                    text: 'Reward ready to claim',
+                    size: 8,
+                    color: Color(0xFF574762),
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -907,7 +1996,17 @@ class _TPHomeReward extends StatelessWidget {
 }
 
 class _TPHomePodium extends StatelessWidget {
-  const _TPHomePodium();
+  const _TPHomePodium({
+    required this.players,
+    required this.handMotion,
+    required this.rewardFor,
+    required this.onTap,
+  });
+
+  final List<TPUserData> players;
+  final Animation<double> handMotion;
+  final double? Function(TPUserData) rewardFor;
+  final void Function(TPUserData, double) onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -921,43 +2020,46 @@ class _TPHomePodium extends StatelessWidget {
             top: -3,
             child: TPImg(name: _tpHomeAsset('podium'), width: 337, height: 150),
           ),
-          const Positioned(
+          Positioned(
             left: 24,
             top: 10,
             child: _TPHomePodiumPlayer(
               medal: 'silver',
-              badgeOffset: 66.2,
               avatarOffset: 29,
-              player: 'Player_LISA01',
-              earning: '\$10',
-              color: Color(0xFF1D5BBA),
-              detailColor: Color(0xFF63626D),
+              player: players[1],
+              rewardDollars: rewardFor(players[1]),
+              handMotion: handMotion,
+              onTap: onTap,
+              color: const Color(0xFF1D5BBA),
+              detailColor: const Color(0xFF63626D),
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 136,
             top: 0,
             child: _TPHomePodiumPlayer(
               medal: 'gold',
-              badgeOffset: 63.2,
               avatarOffset: 26,
-              player: 'Player_LISA021',
-              earning: '\$1000',
-              color: Color(0xFFCF6001),
-              detailColor: Color(0xFF8E4D1D),
+              player: players[0],
+              rewardDollars: rewardFor(players[0]),
+              handMotion: handMotion,
+              onTap: onTap,
+              color: const Color(0xFFCF6001),
+              detailColor: const Color(0xFF8E4D1D),
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 248,
             top: 10,
             child: _TPHomePodiumPlayer(
               medal: 'bronze',
-              badgeOffset: 68.2,
               avatarOffset: 29,
-              player: 'Player_LISA01',
-              earning: '\$10',
-              color: Color(0xFFE94818),
-              detailColor: Color(0xFF685349),
+              player: players[2],
+              rewardDollars: rewardFor(players[2]),
+              handMotion: handMotion,
+              onTap: onTap,
+              color: const Color(0xFFE94818),
+              detailColor: const Color(0xFF685349),
             ),
           ),
         ],
@@ -969,30 +2071,34 @@ class _TPHomePodium extends StatelessWidget {
 class _TPHomePodiumPlayer extends StatelessWidget {
   const _TPHomePodiumPlayer({
     required this.medal,
-    required this.badgeOffset,
     required this.avatarOffset,
     required this.player,
-    required this.earning,
+    required this.rewardDollars,
+    required this.handMotion,
+    required this.onTap,
     required this.color,
     required this.detailColor,
   });
 
   final String medal;
-  final double badgeOffset;
   final double avatarOffset;
-  final String player;
-  final String earning;
+  final TPUserData player;
+  final double? rewardDollars;
+  final Animation<double> handMotion;
+  final void Function(TPUserData, double) onTap;
   final Color color;
   final Color detailColor;
 
   @override
   Widget build(BuildContext context) {
+    final earnings = TPPaymentConfig.money(player.totalEarning);
+    final reward = rewardDollars;
     final ringColor = switch (medal) {
       'silver' => const Color(0xFF8EBBE4),
       'gold' => const Color(0xFFF9BB30),
       _ => const Color(0xFFED9A72),
     };
-    return SizedBox(
+    final tile = SizedBox(
       width: 105,
       height: 132,
       child: Stack(
@@ -1021,21 +2127,53 @@ class _TPHomePodiumPlayer extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
               alignment: Alignment.center,
-              child: TPImg(name: _tpHomeAsset('${medal}_avatar'), size: 48),
+              child: ClipOval(
+                child: TPImg(
+                  name: player.avatarAsset,
+                  size: 48,
+                  fit: BoxFit.cover,
+                ),
+              ),
             ),
           ),
-          Positioned(
-            left: badgeOffset,
-            top: 48.2,
-            child: TPImg(name: _tpHomeAsset('avatar_badge'), size: 20.6),
-          ),
+          if (reward != null)
+            Positioned(
+              top: 62,
+              left: 28,
+              width: 49,
+              height: 13,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: Color(0xFFEBF6EE),
+                  borderRadius: BorderRadius.all(Radius.circular(7)),
+                ),
+                child: TPText(
+                  key: ValueKey('tp-rank-reward-${player.username}'),
+                  text: TPPaymentConfig.money(reward),
+                  size: 8,
+                  color: const Color(0xFF16B02E),
+                  weight: FontWeight.bold,
+                ),
+              ),
+            ),
+          if (reward != null)
+            Positioned(
+              right: 6,
+              top: 55,
+              child: _TPRankStealHand(
+                key: ValueKey('tp-rank-steal-${player.username}'),
+                animation: handMotion,
+                rankIndex: player.id,
+                size: 23,
+              ),
+            ),
           Positioned(
             left: 3,
             right: 3,
             top: 76,
             height: 16,
             child: TPText(
-              text: player,
+              text: player.username,
               size: 12,
               color: color,
               weight: FontWeight.w500,
@@ -1048,7 +2186,7 @@ class _TPHomePodiumPlayer extends StatelessWidget {
             height: 12,
             child: _TPHomeRankDetail(
               title: 'Total earning: ',
-              value: earning,
+              value: earnings,
               color: detailColor,
               valueColor: color,
               size: 9,
@@ -1062,7 +2200,7 @@ class _TPHomePodiumPlayer extends StatelessWidget {
             height: 12,
             child: _TPHomeRankDetail(
               title: 'Ads watched: ',
-              value: '50',
+              value: '${player.adsWatched}',
               color: detailColor,
               valueColor: color,
               size: 9,
@@ -1072,17 +2210,36 @@ class _TPHomePodiumPlayer extends StatelessWidget {
         ],
       ),
     );
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: reward == null ? null : () => onTap(player, reward),
+        child: tile,
+      ),
+    );
   }
 }
 
 class _TPHomeRankRow extends StatelessWidget {
-  const _TPHomeRankRow({required this.rank});
+  const _TPHomeRankRow({
+    required this.rank,
+    required this.player,
+    required this.rewardDollars,
+    required this.handMotion,
+    required this.onTap,
+  });
 
   final int rank;
+  final TPUserData player;
+  final double? rewardDollars;
+  final Animation<double> handMotion;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final earnings = TPPaymentConfig.money(player.totalEarning);
+    final reward = rewardDollars;
+    final row = Container(
       width: 331,
       height: 49,
       decoration: BoxDecoration(
@@ -1121,75 +2278,151 @@ class _TPHomeRankRow extends StatelessWidget {
           Positioned(
             left: 38,
             top: 4,
-            child: TPImg(name: _tpHomeAsset('rank_avatar'), size: 40),
+            child: ClipOval(
+              child: TPImg(
+                name: player.avatarAsset,
+                size: 40,
+                fit: BoxFit.cover,
+              ),
+            ),
           ),
-          const Positioned(
+          Positioned(
             left: 88,
             right: 119,
             top: 4,
             height: 15,
             child: TPText(
-              text: 'Player_LISA01',
+              text: player.username,
               size: 12,
               color: Color(0xFF353441),
               weight: FontWeight.w500,
               align: TextAlign.start,
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 88,
             right: 119,
             top: 19,
             height: 11,
-            child: _TPHomeRankDetail(title: 'Total earning: ', value: '\$10'),
+            child: _TPHomeRankDetail(title: 'Total earning: ', value: earnings),
           ),
-          const Positioned(
+          Positioned(
             left: 88,
             right: 119,
             top: 30,
             height: 11,
-            child: _TPHomeRankDetail(title: 'Ads watched: ', value: '50'),
-          ),
-          Positioned(
-            right: 12,
-            top: 12,
-            width: 99,
-            height: 24,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFFEBF6EE),
-                borderRadius: BorderRadius.circular(45),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  TPImg(name: _tpHomeAsset('cash'), size: 16),
-                  const SizedBox(width: 7),
-                  const SizedBox(
-                    width: 40,
-                    child: TPText(
-                      text: '+\$12.00',
-                      size: 10,
-                      color: Color(0xFF16B02E),
-                      weight: FontWeight.bold,
-                      align: TextAlign.start,
-                    ),
-                  ),
-                ],
-              ),
+            child: _TPHomeRankDetail(
+              title: 'Ads watched: ',
+              value: '${player.adsWatched}',
             ),
           ),
-          if (rank == 4)
+          if (reward != null)
             Positioned(
-              right: 4,
-              top: 23,
-              child: TPImg(
-                name: _tpHomeAsset('rank_hand'),
-                width: 33,
-                height: 30,
+              right: 12,
+              top: 12,
+              width: 99,
+              height: 24,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEBF6EE),
+                  borderRadius: BorderRadius.circular(45),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    TPImg(name: _tpHomeAsset('cash'), size: 16),
+                    const SizedBox(width: 7),
+                    SizedBox(
+                      width: 51,
+                      child: TPText(
+                        key: ValueKey('tp-rank-reward-${player.username}'),
+                        text: TPPaymentConfig.money(reward),
+                        size: 10,
+                        color: const Color(0xFF16B02E),
+                        weight: FontWeight.bold,
+                        align: TextAlign.start,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (reward != null)
+            Positioned(
+              right: 7,
+              top: 19,
+              child: _TPRankStealHand(
+                key: ValueKey('tp-rank-steal-${player.username}'),
+                animation: handMotion,
+                rankIndex: player.id,
+                size: 33,
               ),
             ),
         ],
+      ),
+    );
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(onTap: onTap, child: row),
+    );
+  }
+}
+
+class _TPRankStealHand extends StatelessWidget {
+  const _TPRankStealHand({
+    super.key,
+    required this.animation,
+    required this.rankIndex,
+    required this.size,
+  });
+
+  final Animation<double> animation;
+  final int rankIndex;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: animation,
+        child: TPImg(
+          name: _tpHomeAsset('rank_hand'),
+          width: size,
+          height: size * 30 / 33,
+        ),
+        builder: (context, child) {
+          final phase = (animation.value + rankIndex * .19) % 1;
+          final reach = const Interval(
+            .04,
+            .36,
+            curve: Curves.easeInOutCubic,
+          ).transform(phase);
+          final retract = const Interval(
+            .42,
+            .71,
+            curve: Curves.easeInOutCubic,
+          ).transform(phase);
+          final opacity =
+              const Interval(0, .13).transform(phase) *
+              (1 - const Interval(.5, .71).transform(phase));
+          final offset =
+              Offset(
+                8 - 23 * reach + 26 * retract,
+                6 - 13 * reach + 6 * retract,
+              ) *
+              (size / 33);
+          return Opacity(
+            opacity: opacity,
+            child: Transform.translate(
+              offset: offset,
+              child: Transform.rotate(
+                angle: -.13 * reach + .15 * retract,
+                child: child,
+              ),
+            ),
+          );
+        },
       ),
     );
   }
