@@ -429,6 +429,7 @@ class TPEarningsAnimation extends StatelessWidget {
     this.tree,
     this.rewardLabel = r'$100',
     this.appleAsset,
+    this.cappedAppleCount,
     this.onCompleted,
   });
 
@@ -438,6 +439,7 @@ class TPEarningsAnimation extends StatelessWidget {
   final Widget? tree;
   final String rewardLabel;
   final String? appleAsset;
+  final int? cappedAppleCount;
   final VoidCallback? onCompleted;
 
   /// 飞行动画进入余额高亮前，完成余额滚动。
@@ -468,16 +470,19 @@ class TPEarningsAnimation extends StatelessWidget {
         122 * cardScale,
         16 * card.height / 101,
       );
-      return [
-        Positioned.fromRect(
-          rect: card,
-          child: balanceCard == null
-              ? _TPRewardBalance(cashApp: cashApp)
-              : FittedBox(
-                  fit: BoxFit.fill,
-                  child: SizedBox(width: 375, height: 101, child: balanceCard),
-                ),
+      final balance = switch ((balanceCard, appleAsset, cappedAppleCount)) {
+        (final content?, _, _) => FittedBox(
+          fit: BoxFit.fill,
+          child: SizedBox(width: 375, height: 101, child: content),
         ),
+        (_, final asset?, final count?) => _TPCappedAppleBalance(
+          asset: asset,
+          count: count,
+        ),
+        _ => _TPRewardBalance(cashApp: cashApp),
+      };
+      return [
+        Positioned.fromRect(rect: card, child: balance),
         Positioned(
           left: 91,
           top: 211,
@@ -527,6 +532,58 @@ class TPEarningsAnimation extends StatelessWidget {
         ),
       ];
     },
+  );
+}
+
+class _TPCappedAppleBalance extends StatelessWidget {
+  const _TPCappedAppleBalance({required this.asset, required this.count});
+
+  final String asset;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(12),
+      gradient: const LinearGradient(
+        colors: [Color(0xFFEB785D), Color(0xFFBA392E)],
+      ),
+    ),
+    child: Stack(
+      children: [
+        Positioned(
+          left: 15,
+          top: 12,
+          width: 42,
+          height: 42,
+          child: TPImg(name: asset, fit: BoxFit.contain),
+        ),
+        const Positioned(
+          left: 66,
+          top: 12,
+          child: _TPRewardLabel('Red Apple Tree', size: 13),
+        ),
+        Positioned(
+          left: 66,
+          top: 30,
+          child: _TPRewardLabel(
+            '$count / $count',
+            size: 23,
+            weight: FontWeight.w800,
+          ),
+        ),
+        const Positioned(
+          left: 15,
+          right: 15,
+          top: 60,
+          height: 16,
+          child: ClipRRect(
+            borderRadius: BorderRadius.all(Radius.circular(8)),
+            child: LinearProgressIndicator(value: 1, color: Color(0xFFFFC868)),
+          ),
+        ),
+      ],
+    ),
   );
 }
 

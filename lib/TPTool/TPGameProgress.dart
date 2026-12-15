@@ -10,7 +10,7 @@ typedef _PrizeRange = ({num minimum, num maximum});
 /// TreePerks 的游戏进程配置，从应用内的 game_progress.json 读取。
 class TPGameProgress {
   static const asset = 'assets/File/game_progress.json';
-  static const defaultBirdChestCount = 4;
+  static const defaultBirdChestCount = 3;
   static final _random = Random();
   static TPGameProgress? _cached;
 

@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../TPBase/TPMainTabViewport.dart';
 import '../TPDialog/TPDialogWidgets.dart';
 import '../TPDialog/TPDialogs.dart';
 import '../TPDialog/TPQuizDialogs.dart';
+import '../TPDialog/TPRewardDialogs.dart';
 import '../TPTool/TPDiceProgress.dart';
 import '../TPTool/TPGameProgress.dart';
 import '../TPTool/TPHomeProgress.dart';
@@ -17,6 +19,8 @@ import '../TPTool/TPQuizQuestionBank.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
 import 'TPHomePage.dart';
+import 'TPHomeTree.dart';
+import 'TPQuizDiceGuide.dart';
 import 'TPQuizPageBulletin.dart';
 
 const _tpQuizAssets = 'assets/image/quiz';
@@ -36,7 +40,12 @@ class TPQuizBackdrop extends StatelessWidget {
 
 typedef TPQuizGuide = ({
   int questionIndex,
-  Future<void> Function(Future<void> feedback) onAnswered,
+  Future<void> Function(
+    TPHomeStage stage,
+    double prize,
+    Future<void> Function(double amount) showPayout,
+  )
+  onClaimReward,
 });
 
 class TPQuizPage extends StatefulWidget {
@@ -46,6 +55,7 @@ class TPQuizPage extends StatefulWidget {
     this.onDice,
     this.scrollController,
     this.guide,
+    this.isOnboarding = false,
     this.earnsDice = true,
     this.initialQuestionIndex = 0,
     this.onCorrectRewardSettled,
@@ -55,6 +65,7 @@ class TPQuizPage extends StatefulWidget {
   final VoidCallback? onDice;
   final ScrollController? scrollController;
   final TPQuizGuide? guide;
+  final bool isOnboarding;
   final bool earnsDice;
   final int initialQuestionIndex;
   final Future<void> Function()? onCorrectRewardSettled;
@@ -63,24 +74,148 @@ class TPQuizPage extends StatefulWidget {
   State<TPQuizPage> createState() => _TPQuizPageState();
 }
 
-class _TPQuizPageState extends State<TPQuizPage> {
+class _TPQuizPageState extends State<TPQuizPage> with WidgetsBindingObserver {
   final _regularBoard = GlobalKey<_TPQuizBoardState>();
   final _guideBoard = GlobalKey<_TPQuizBoardState>();
+  final _balanceCard = GlobalKey();
+  final _diceMilestones = GlobalKey();
   final _diceProgress = TPDiceProgress.instance;
+  SharedPreferences? _preferences;
+  bool _isVisible = false;
+  bool _firstDiceGuideScheduled = false;
+  bool _showingFirstDiceGuide = false;
   var _acknowledgedDiceMilestone = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_loadDiceProgress());
   }
 
   Future<void> _loadDiceProgress() async {
     try {
       await _diceProgress.load();
+      final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      _preferences = preferences;
+      _scheduleFirstDiceGuide();
     } catch (error) {
       ASLogger.instance.warning('Unable to load Quiz dice progress: $error');
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isVisible = TickerMode.valuesOf(context).enabled;
+    ModalRoute.isCurrentOf(context);
+    _scheduleFirstDiceGuide();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _scheduleFirstDiceGuide();
+  }
+
+  bool get _canShowFirstDiceGuide {
+    final preferences = _preferences;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    // 第三题已保存但引导尚未展示时，重进答题页仍可以补显示。
+    return mounted &&
+        _isVisible &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        !widget.isOnboarding &&
+        widget.guide == null &&
+        widget.earnsDice &&
+        widget.onDice != null &&
+        !_showingFirstDiceGuide &&
+        _diceProgress.throwsLeft > 0 &&
+        _diceProgress.quizCorrectAnswers ==
+            TPDiceProgress.correctAnswersPerThrow &&
+        preferences != null &&
+        preferences.getBool(TPDiceProgress.quizDiceGuideSeenKey) != true;
+  }
+
+  void _scheduleFirstDiceGuide() {
+    if (!_canShowFirstDiceGuide || _firstDiceGuideScheduled) return;
+    _firstDiceGuideScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _firstDiceGuideScheduled = false;
+      if (_canShowFirstDiceGuide &&
+          _regularBoard.currentState?._selectedAnswer == null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(_showFirstDiceGuide());
+      }
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  Future<void> _showFirstDiceGuide() async {
+    var bounds = TPDialogStage.visibleBoundsOf(context, _diceMilestones);
+    if (bounds == null) {
+      final milestoneContext = _diceMilestones.currentContext;
+      if (milestoneContext == null) return;
+      await Scrollable.ensureVisible(milestoneContext);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted ||
+          !_canShowFirstDiceGuide ||
+          _regularBoard.currentState?._selectedAnswer != null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      bounds = TPDialogStage.visibleBoundsOf(context, _diceMilestones);
+      if (bounds == null) return;
+    }
+
+    _showingFirstDiceGuide = true;
+    try {
+      final guide = showTPQuizDiceGuide(context, progressBounds: bounds);
+      unawaited(_rememberFirstDiceGuide());
+      if (await guide == true && mounted) _openDice();
+    } catch (error) {
+      ASLogger.instance.warning('Unable to show the Quiz dice guide: $error');
+    } finally {
+      _showingFirstDiceGuide = false;
+    }
+  }
+
+  Future<void> _rememberFirstDiceGuide() async {
+    try {
+      if (!await _preferences!.setBool(
+        TPDiceProgress.quizDiceGuideSeenKey,
+        true,
+      )) {
+        ASLogger.instance.warning('Unable to save the Quiz dice guide state');
+      }
+    } catch (error) {
+      ASLogger.instance.warning(
+        'Unable to save the Quiz dice guide state: $error',
+      );
+    }
+  }
+
+  void _openDice() {
+    final visitDice = widget.onDice;
+    if (visitDice == null) return;
+    setState(() {
+      _acknowledgedDiceMilestone =
+          _diceProgress.quizCorrectAnswers ~/
+          TPDiceProgress.correctAnswersPerThrow;
+    });
+    visitDice();
+  }
+
+  Future<void> _onCorrectRewardSettled() async {
+    await widget.onCorrectRewardSettled?.call();
+    _scheduleFirstDiceGuide();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   @override
@@ -96,7 +231,11 @@ class _TPQuizPageState extends State<TPQuizPage> {
         controller: widget.scrollController,
         child: Column(
           children: [
-            TPHomeHeader(onCash: widget.onCash, showHomeStage: true),
+            TPHomeHeader(
+              onCash: widget.onCash,
+              balanceKey: _balanceCard,
+              showHomeStage: true,
+            ),
             const SizedBox(height: 25),
             ListenableBuilder(
               listenable: _diceProgress,
@@ -104,23 +243,16 @@ class _TPQuizPageState extends State<TPQuizPage> {
                 final answers = _diceProgress.quizCorrectAnswers;
                 final milestone =
                     answers ~/ TPDiceProgress.correctAnswersPerThrow;
-                final visitDice = widget.onDice;
                 final guideDice =
                     widget.earnsDice &&
                     widget.guide == null &&
                     _diceProgress.throwsLeft > 0 &&
                     milestone > _acknowledgedDiceMilestone;
                 return _TPQuizMilestones(
+                  key: _diceMilestones,
                   correctAnswers: answers,
                   diceCount: _diceProgress.throwsLeft,
-                  onDice: guideDice && visitDice != null
-                      ? () {
-                          setState(
-                            () => _acknowledgedDiceMilestone = milestone,
-                          );
-                          visitDice();
-                        }
-                      : null,
+                  onDice: guideDice && widget.onDice != null ? _openDice : null,
                 );
               },
             ),
@@ -128,11 +260,13 @@ class _TPQuizPageState extends State<TPQuizPage> {
               listenable: local,
               builder: (context, child) => _TPQuizBoard(
                 key: board,
+                balanceCard: _balanceCard,
                 stage: TPHomeStage.current(local),
                 guide: widget.guide,
+                isOnboarding: widget.isOnboarding || widget.guide != null,
                 earnsDice: widget.earnsDice,
                 initialQuestionIndex: widget.initialQuestionIndex,
-                onCorrectRewardSettled: widget.onCorrectRewardSettled,
+                onCorrectRewardSettled: _onCorrectRewardSettled,
               ),
             ),
             const SizedBox(height: 28),
@@ -145,6 +279,7 @@ class _TPQuizPageState extends State<TPQuizPage> {
 
 class _TPQuizMilestones extends StatelessWidget {
   const _TPQuizMilestones({
+    super.key,
     required this.correctAnswers,
     required this.diceCount,
     required this.onDice,
@@ -379,15 +514,19 @@ class _TPQuizHand extends StatelessWidget {
 class _TPQuizBoard extends StatefulWidget {
   const _TPQuizBoard({
     super.key,
+    required this.balanceCard,
     required this.stage,
+    required this.isOnboarding,
     required this.earnsDice,
     required this.initialQuestionIndex,
     required this.onCorrectRewardSettled,
     this.guide,
   });
 
+  final GlobalKey balanceCard;
   final TPHomeStage stage;
   final TPQuizGuide? guide;
+  final bool isOnboarding;
   final bool earnsDice;
   final int initialQuestionIndex;
   final Future<void> Function()? onCorrectRewardSettled;
@@ -398,8 +537,6 @@ class _TPQuizBoard extends StatefulWidget {
 
 class _TPQuizBoardState extends State<_TPQuizBoard>
     with WidgetsBindingObserver {
-  static const _feedbackDuration = Duration(milliseconds: 1500);
-  static const _incorrectFeedbackDuration = Duration(seconds: 1);
   static const _hintDelay = Duration(seconds: 3);
 
   late Future<List<TPQuizQuestion>> _bank = _loadBank();
@@ -408,9 +545,7 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
   late int _questionIndex = widget.initialQuestionIndex;
   int? _selectedAnswer;
   bool _answerAccepted = false;
-  Timer? _feedbackTimer;
   Timer? _hintTimer;
-  Completer<void>? _guidedFeedback;
   Completer<void>? _resumeReward;
   bool _canShowQuestion = false;
   bool _isVisible = false;
@@ -505,45 +640,21 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
       _answerAccepted = correct;
       _showHint = false;
     });
-    if (!correct) {
-      _feedbackTimer = Timer(
-        _incorrectFeedbackDuration,
-        () => _advanceQuestion(questionCount),
-      );
-      return;
-    }
-
-    if (guide != null) {
-      unawaited(_recordGuidedAnswer(guide, questionCount));
-    } else if (widget.earnsDice) {
-      unawaited(_rewardAndAdvance(questionCount));
-    } else {
-      _feedbackTimer = Timer(
-        _feedbackDuration,
-        () => _advanceQuestion(questionCount),
-      );
-    }
+    unawaited(_rewardAndAdvance(questionCount, correct: correct, guide: guide));
   }
 
-  Future<void> _recordGuidedAnswer(TPQuizGuide guide, int questionCount) async {
-    final feedback = Completer<void>();
-    _guidedFeedback = feedback;
-    _feedbackTimer = Timer(_feedbackDuration, _completeGuidedFeedback);
-    await guide.onAnswered(feedback.future);
-    await feedback.future;
-    if (mounted) _advanceQuestion(questionCount, guided: true);
-  }
-
-  void _completeGuidedFeedback() {
-    final feedback = _guidedFeedback;
-    _guidedFeedback = null;
-    feedback?.complete();
-  }
-
-  Future<void> _rewardAndAdvance(int questionCount) async {
+  Future<void> _rewardAndAdvance(
+    int questionCount, {
+    required bool correct,
+    required TPQuizGuide? guide,
+  }) async {
     final onCorrectRewardSettled = widget.onCorrectRewardSettled;
     try {
-      final saved = await _recordCorrectAnswer();
+      final saved =
+          guide == null &&
+          correct &&
+          widget.earnsDice &&
+          await _recordCorrectAnswer();
       final config = _game ?? await _gameFuture;
       while (mounted && (!_isVisible || !_isForeground)) {
         await (_resumeReward ??= Completer<void>()).future;
@@ -551,33 +662,55 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
       if (!mounted) return;
       final stage = TPHomeStage.current(TPLocalProvider.instance);
       final prize = config == null ? null : TPHomeProgress.offer(config, stage);
-      if (stage.isApple) {
-        if (prize != null) {
+      final claim = await TPDialogs.showQuizAnswerReward(
+        context,
+        stage: stage,
+        amount: prize,
+        requireClaim: widget.isOnboarding,
+      );
+      if (claim == true && prize != null) {
+        if (guide != null) {
+          await guide.onClaimReward(
+            stage,
+            prize,
+            (amount) => _showPayout(stage, amount),
+          );
+        } else {
           final reward = await TPHomeProgress.settleReward(stage, prize);
-          if (mounted && reward != null) {
-            await TPDialogs.showAppleReward(
-              context,
-              stage: stage,
-              amount: reward.displayAmount,
-            );
+          if (reward != null) {
+            await _showPayout(stage, reward.displayAmount);
           }
-        }
-      } else {
-        final claim = await TPDialogs.showQuizAnswerReward(
-          context,
-          stage: stage,
-          amount: prize,
-        );
-        if (claim == true && prize != null) {
-          await TPHomeProgress.grant(stage, prize);
         }
       }
       if (saved && mounted) await onCorrectRewardSettled?.call();
     } catch (error) {
       ASLogger.instance.warning('Unable to settle Quiz reward: $error');
     } finally {
-      if (mounted) _advanceQuestion(questionCount);
+      if (mounted) _advanceQuestion(questionCount, guided: guide != null);
     }
+  }
+
+  Future<void> _showPayout(TPHomeStage stage, double amount) async {
+    if (!mounted) return;
+    final local = TPLocalProvider.instance;
+    await TPDialogs.showHomeEarnings(
+      context,
+      stage: stage,
+      amount: amount,
+      paymentIndex: local.tp_account_seled_index,
+      balanceBounds: TPDialogStage.visibleBoundsOf(context, widget.balanceCard),
+      balanceCard: TPHomeBalance(
+        onCash: null,
+        progress: const AlwaysStoppedAnimation<double>(1),
+        rewardStage: stage,
+        startingBalance: stage == TPHomeStage.cash
+            ? local.tp_dolas_number - amount
+            : null,
+        rollMilliseconds: TPEarningsAnimation.balanceRollMilliseconds,
+      ),
+      tree: TPHomeTree.poster(stage),
+      directAnimation: true,
+    );
   }
 
   void _advanceQuestion(int questionCount, {bool guided = false}) {
@@ -604,8 +737,6 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hintTimer?.cancel();
-    _feedbackTimer?.cancel();
-    _completeGuidedFeedback();
     _completeResumeReward();
     super.dispose();
   }
@@ -646,6 +777,8 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
     required ValueChanged<int>? onAnswer,
     bool loadFailed = false,
   }) {
+    const boardHeight = 462.0;
+    const bulletinTop = 408.0;
     final revealed = _selectedAnswer != null;
     final showHint = _showHint && !revealed;
     final rewardStage = widget.stage == TPHomeStage.withdrawal
@@ -656,14 +789,14 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
     final local = TPLocalProvider.instance;
     return SizedBox(
       width: 375,
-      height: 462,
+      height: boardHeight,
       child: Stack(
         children: [
           const Positioned(
             left: 8,
             top: 0,
             width: 360,
-            height: 462,
+            height: boardHeight,
             child: TPImg(name: '$_tpQuizAssets/tp_quiz_board.png'),
           ),
           const Positioned(
@@ -763,8 +896,8 @@ class _TPQuizBoardState extends State<_TPQuizBoard>
             Positioned(
               left: 0,
               right: 0,
-              top: 57,
-              height: 19,
+              top: bulletinTop,
+              height: TPQuizPageBulletin.height,
               child: TPQuizPageBulletin(
                 config: config,
                 stage: widget.stage,

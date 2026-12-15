@@ -4,21 +4,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../TPBase/TPTabBar.dart';
+import '../TPBase/TPWithdrawalMilestonePrompt.dart';
 import '../TPDialog/TPDialogs.dart';
 import '../TPMainVC/TPCashPage.dart';
 import '../TPMainVC/TPDicePage.dart';
 import '../TPMainVC/TPHomePage.dart';
 import '../TPMainVC/TPQuizPage.dart';
 import '../TPTool/TPAdManger.dart';
-import '../TPTool/TPDiceProgress.dart';
 import '../TPTool/TPGameProgress.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPLogger.dart';
+import 'TPOnboardingAdvertiserStep.dart';
 import 'TPOnboardingManager.dart';
 import 'TPOnboardingSteps01To05.dart';
 import 'TPOnboardingSteps06To10.dart';
-import 'TPOnboardingSteps11To16.dart';
 import 'TPOnboardingWidgets.dart';
+import 'TPOnboardingWithdrawalNotice.dart';
 
 class TPOnboardingFlow extends StatefulWidget {
   const TPOnboardingFlow({super.key, this.repeatAfterCompletion = true});
@@ -34,16 +35,11 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
     repeatAfterCompletion: widget.repeatAfterCompletion,
   );
   final _diceWheelReveal = ValueNotifier<double>(0);
-  final _quizScroll = ScrollController();
   TPTab _completedTab = TPTab.tree;
   double? _firstAdPrize;
   Timer? _stepTimer;
-  Timer? _wheelGuideTimer;
-  Completer<bool>? _wheelGuide;
   int? _observedStep;
-  bool _quizChallengeReady = false;
-  bool _guidedQuizOpened = false;
-  bool _finishWheelAfterGuide = false;
+  bool _guidedQuizFinished = false;
   bool _requestingFirstAd = false;
   bool _autoCheckIn = false;
 
@@ -62,11 +58,9 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
     }
     if (!mounted) return;
     await _manager.restore();
-    if (!mounted) return;
-    if (_manager.isCompleted && !_manager.shouldShowFirstCheckIn) {
-      setState(() => _autoCheckIn = true);
+    if (mounted && _manager.isCompleted && _manager.currentStep == null) {
+      _startDailyCheckIn();
     }
-    _showFirstCheckIn();
   }
 
   void _onStepChanged() {
@@ -80,33 +74,10 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
         () => unawaited(_advance(7)),
       );
     }
-    if (step == 14) unawaited(_prepareQuizChallenge());
-    if (step == 14 || step == 15 || step == 16) _guidedQuizOpened = true;
-  }
-
-  Future<void> _prepareQuizChallenge() async {
-    try {
-      await TPDiceProgress.instance.syncOnboardingQuizAnswers(
-        TPOnboardingManager.quizQuestionCount,
-      );
-    } catch (error) {
-      ASLogger.instance.warning(
-        'Unable to prepare the onboarding quiz: $error',
-      );
+    if (step == TPOnboardingManager.advertiserStep ||
+        step == TPOnboardingManager.lastStep) {
+      _guidedQuizFinished = true;
     }
-    if (!mounted || _manager.currentStep != 14) return;
-    setState(() => _quizChallengeReady = true);
-    await _finishQuizChallenge();
-  }
-
-  Future<void> _finishQuizChallenge() async {
-    if (_manager.currentStep != 14 ||
-        TPDiceProgress.instance.quizCorrectAnswers <
-            TPDiceProgress.correctAnswersPerThrow) {
-      return;
-    }
-    if (_quizScroll.hasClients) _quizScroll.jumpTo(0);
-    await _advance(14);
   }
 
   Future<void> _claimIntroQuizPrize() async {
@@ -116,15 +87,14 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
     }
   }
 
-  Future<bool> _advance(int step) async {
-    if (step == TPOnboardingManager.lastStep) {
-      _completedTab = TPTab.dice;
-    }
+  Future<void> _advance(int step) async {
     final moved = await _manager.advance(step);
     if (mounted && moved && step == TPOnboardingManager.lastStep) {
-      _finishWheelAfterGuide = true;
+      setState(() {
+        _completedTab = TPTab.quiz;
+        _autoCheckIn = true;
+      });
     }
-    return moved;
   }
 
   Future<void> _playFirstRewardAd() async {
@@ -187,39 +157,11 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
     }
   }
 
-  Future<bool> _waitForWheelGuide() {
-    if (_manager.currentStep != TPOnboardingManager.lastStep) {
-      return Future.value(true);
+  void _startDailyCheckIn() {
+    if (!_manager.shouldShowFirstCheckIn) {
+      setState(() => _autoCheckIn = true);
+      return;
     }
-    final existing = _wheelGuide;
-    if (existing != null) return existing.future;
-    final guide = Completer<bool>();
-    setState(() => _wheelGuide = guide);
-    _wheelGuideTimer = Timer(
-      const Duration(seconds: 5),
-      () => unawaited(_openGuidedWheel()),
-    );
-    return guide.future;
-  }
-
-  Future<void> _openGuidedWheel() async {
-    final guide = _wheelGuide;
-    if (guide == null || guide.isCompleted) return;
-    _wheelGuideTimer?.cancel();
-    if (await _advance(TPOnboardingManager.lastStep) && mounted) {
-      setState(() => _wheelGuide = null);
-      guide.complete(true);
-    }
-  }
-
-  void _guidedWheelFinished() {
-    if (!_finishWheelAfterGuide) return;
-    _finishWheelAfterGuide = false;
-    _showFirstCheckIn();
-  }
-
-  void _showFirstCheckIn() {
-    if (!_manager.shouldShowFirstCheckIn) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       await TPDialogs.showFirstCheckIn(
@@ -236,9 +178,6 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
   @override
   void dispose() {
     _stepTimer?.cancel();
-    _wheelGuideTimer?.cancel();
-    _wheelGuide?.complete(false);
-    _quizScroll.dispose();
     _diceWheelReveal.dispose();
     _manager.dispose();
     super.dispose();
@@ -252,33 +191,36 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
       builder: (context, child) {
         final step = _manager.currentStep;
         final isGuide = step != null && step >= 5;
-        final showGuide =
-            !_manager.isCompleted &&
-            (step != TPOnboardingManager.lastStep || _wheelGuide != null);
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            if (isGuide || _manager.isCompleted)
-              IgnorePointer(
-                ignoring: step == 14 && !_quizChallengeReady,
-                child: _buildMainTabs(step),
-              ),
-            if (step != null && isGuide && showGuide)
-              TPOnboardingGuideMask(
-                step: step,
-                onNext: () {
-                  if (step == TPOnboardingManager.firstAdStep) {
-                    unawaited(_playFirstRewardAd());
-                  } else if (step == TPOnboardingManager.lastStep) {
-                    unawaited(_openGuidedWheel());
-                  } else {
-                    unawaited(_advance(step));
-                  }
-                },
-              ),
-            if (showGuide)
-              _buildOverlay(step, isGuide: isGuide, reduceMotion: reduceMotion),
-          ],
+        final showMainTabs = _manager.isCompleted;
+        final continuingQuiz = _completedTab == TPTab.quiz;
+        return TPWithdrawalMilestonePrompt(
+          enabled:
+              showMainTabs &&
+              (continuingQuiz || !_manager.shouldShowFirstCheckIn),
+          deferUntilBalanceChanges: continuingQuiz,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (isGuide || showMainTabs) _buildMainTabs(step),
+              if (step != null && isGuide)
+                TPOnboardingGuideMask(
+                  step: step,
+                  onNext: () {
+                    if (step == TPOnboardingManager.firstAdStep) {
+                      unawaited(_playFirstRewardAd());
+                    } else {
+                      unawaited(_advance(step));
+                    }
+                  },
+                ),
+              if (!showMainTabs)
+                _buildOverlay(
+                  step,
+                  isGuide: isGuide,
+                  reduceMotion: reduceMotion,
+                ),
+            ],
+          ),
         );
       },
     );
@@ -286,10 +228,10 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
 
   Widget _buildMainTabs(int? step) => TPMainTabPage(
     key: const ValueKey('tp-onboarding-live-app'),
-    enableExitRetention: _manager.isCompleted,
+    enableExitRetention: step == null,
     requestedTab: switch (step) {
-      9 || 14 || 15 => TPTab.quiz,
-      16 => TPTab.dice,
+      TPOnboardingManager.quizStep => TPTab.quiz,
+      TPOnboardingManager.lastStep => TPTab.dice,
       null => _completedTab,
       _ => TPTab.tree,
     },
@@ -298,34 +240,29 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
       onQuiz: () => selectTab(TPTab.quiz),
       onCash: () => selectTab(TPTab.cash),
       showTree: step != 10 && step != 11,
-      isOnboarding: step != null && step != TPOnboardingManager.lastStep,
+      isOnboarding: step != null,
       autoCheckIn: _autoCheckIn,
+      autoFirstCheckIn:
+          _completedTab == TPTab.quiz && _manager.shouldShowFirstCheckIn,
     ),
     pageBuilders: {
       TPTab.dice: (selectTab) => TPDicePage(
         onQuiz: () => selectTab(TPTab.quiz),
-        isOnboarding: step != null && step != TPOnboardingManager.lastStep,
-        onWheelReady: step == TPOnboardingManager.lastStep
-            ? _waitForWheelGuide
-            : null,
-        onWheelFinished: _guidedWheelFinished,
+        isOnboarding: step != null,
         wheelBackdrop: _diceWheelReveal,
       ),
       TPTab.quiz: (selectTab) => TPQuizPage(
         onCash: () => selectTab(TPTab.cash),
         onDice: () => selectTab(TPTab.dice),
-        scrollController: _quizScroll,
-        earnsDice:
-            step == null || step == 14 || step == TPOnboardingManager.lastStep,
-        initialQuestionIndex: _guidedQuizOpened
+        isOnboarding: step != null,
+        earnsDice: step == null,
+        initialQuestionIndex: _guidedQuizFinished
             ? TPOnboardingManager.quizQuestionCount
             : 0,
-        onCorrectRewardSettled: step == 14 ? _finishQuizChallenge : null,
         guide: step == TPOnboardingManager.quizStep
             ? (
                 questionIndex: _manager.quizQuestionIndex,
-                onAnswered: (feedback) =>
-                    _manager.recordQuizAnswer(feedback: feedback),
+                onClaimReward: _manager.claimGuidedQuizAnswer,
               )
             : null,
       ),
@@ -409,11 +346,7 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
   }
 
   Widget _buildStep(int step) {
-    void next() => unawaited(
-      step == TPOnboardingManager.lastStep
-          ? _openGuidedWheel()
-          : _advance(step),
-    );
+    void next() => unawaited(_advance(step));
 
     if (step <= 5) {
       return TPOnboardingSteps01To05(step: step, onNext: next);
@@ -433,10 +366,12 @@ class _TPOnboardingFlowState extends State<TPOnboardingFlow> {
             : null,
       );
     }
-    return TPOnboardingSteps11To16(
-      step: step,
+    if (step == TPOnboardingManager.advertiserStep) {
+      return TPOnboardingAdvertiserStep(onNext: next);
+    }
+    return TPOnboardingWithdrawalNotice(
       onNext: next,
-      unlockPlayerCount: _manager.unlockPlayerCount,
+      playerCount: _manager.unlockPlayerCount,
     );
   }
 }

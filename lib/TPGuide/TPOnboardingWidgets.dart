@@ -113,24 +113,10 @@ class TPOnboardingGuideMask extends StatelessWidget {
     const tree = Rect.fromLTWH(89, 208, 198, 201);
     const bonus = Rect.fromLTWH(10, 265, 66, 63);
     const quizBoard = Rect.fromLTWH(8, 263, 360, 462);
-    const milestones = Rect.fromLTWH(11, 195, 353, 72);
-    const wheel = Rect.fromLTWH(112, 343, 149, 151);
     final fullScreenAction = switch (step) {
       7 => 'Continue to first reward',
       11 => 'Continue verification preview',
-      15 => 'Open Lucky Dice',
-      16 => 'Spin the bonus wheel',
-      _ => null,
-    };
-    final (Rect, String)? pointer = switch (step) {
-      6 => (
-        const Rect.fromLTWH(37, 309, 57.37, 51.04),
-        'assets/image/onboarding/06_10/tp_onboarding_06_tap_hand.png',
-      ),
-      15 => (
-        const Rect.fromLTWH(61, 227, 57.37, 51.04),
-        'assets/image/onboarding/11_16/hand.png',
-      ),
+      12 => 'Continue',
       _ => null,
     };
     final cutouts = switch (step) {
@@ -138,9 +124,7 @@ class TPOnboardingGuideMask extends StatelessWidget {
       6 => [(bonus, 29.0)],
       7 => [(balance, 12.0), (tree, 46.0)],
       8 => [(balance, 12.0)],
-      9 || 14 => [(quizBoard, 24.0)],
-      15 => [(milestones, 22.0)],
-      16 => [(wheel, 72.0)],
+      9 => [(quizBoard, 24.0)],
       _ => <(Rect, double)>[],
     };
     final padding = MediaQuery.paddingOf(context);
@@ -161,7 +145,7 @@ class TPOnboardingGuideMask extends StatelessWidget {
         );
 
         final viewport = Offset.zero & constraints.biggest;
-        final interactive = step == 9 || step == 14
+        final interactive = step == 9
             ? map(quizBoard).intersect(
                 Rect.fromLTRB(
                   viewport.left,
@@ -211,14 +195,18 @@ class TPOnboardingGuideMask extends StatelessWidget {
                   ),
                 ),
               ),
-            if (pointer case (final rect, final asset))
+            if (step == 6)
               Positioned.fromRect(
-                rect: map(rect),
+                rect: map(const Rect.fromLTWH(37, 309, 57.37, 51.04)),
                 child: IgnorePointer(
                   child: TPOnboardingArtMotion(
                     distance: 5 * scale,
                     rotation: .08,
-                    child: TPImg(name: asset, fit: BoxFit.contain),
+                    child: const TPImg(
+                      name:
+                          'assets/image/onboarding/06_10/tp_onboarding_06_tap_hand.png',
+                      fit: BoxFit.contain,
+                    ),
                   ),
                 ),
               ),

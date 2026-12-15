@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:treeperks/TPDialog/TPDialogWidgets.dart';
 import 'package:treeperks/TPDialog/TPEventDialogs.dart';
 import 'package:treeperks/TPDialog/TPRewardDialogs.dart';
 import 'package:treeperks/TPGuide/TPOnboardingFlow.dart';
@@ -138,13 +137,11 @@ void main() {
     );
   });
 
-  testWidgets('Home can check in on Day 1 during the final onboarding step', (
-    tester,
-  ) async {
+  testWidgets('Home can check in on Day 1 after onboarding', (tester) async {
     final local = TPLocalProvider.instance;
     const balance = 87.57;
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
       local.tp_dolas_numberName: balance,
       local.tp_pig_levelName: 0,
     });
@@ -197,7 +194,7 @@ void main() {
     expect(find.byType(TPEarningsAnimation), findsNothing);
     expect(
       preferences.getInt(TPOnboardingManager.progressKey),
-      TPOnboardingManager.lastStep,
+      TPOnboardingManager.completedProgress,
     );
   });
 
@@ -347,7 +344,7 @@ void main() {
     (TPHomeStage.goldApple, 2, 5.0, 0.05, 0.10),
   ]) {
     testWidgets(
-      'Capped ${stage.name} bubbles keep offers and restart the timer',
+      'Capped ${stage.name} timer rewards animate and restart the countdown',
       (tester) async {
         final local = TPLocalProvider.instance;
         final readyAt = DateTime.now().subtract(const Duration(seconds: 1));
@@ -413,24 +410,20 @@ void main() {
         await tester.tap(tapTarget(4));
         await tester.pump();
         await tester.pump();
-        final reward = find.byType(TPAppleRewardDialog);
-        expect(reward, findsOneWidget);
-        expect(find.byType(TPEarningsAnimation), findsNothing);
-        final popup = tester.widget<TPAppleRewardDialog>(reward);
-        expect(popup.amount, double.parse(displayedReward));
-        expect(popup.stage, stage);
-        expect(popup.collected, cap);
-        final atRedCap = stage == TPHomeStage.redApple;
-        expect(popup.requiresAd, atRedCap);
-        expect(preferences.getDouble(local.tp_pig_level_indexName), cap);
-        await tester.tap(
+        final reward = find.byType(TPEarningsAnimation);
+        expect(find.byType(TPAppleRewardDialog), findsNothing);
+        final popup = tester.widget<TPEarningsAnimation>(reward);
+        expect(popup.rewardLabel, displayedReward);
+        expect(popup.appleAsset, TPHomeProgress.appleAsset(stage));
+        final count = cap.toInt();
+        expect(
           find.descendant(
             of: reward,
-            matching: atRedCap
-                ? find.byType(TPDialogCloseButton)
-                : find.text('Continue', findRichText: true),
+            matching: find.text('$count / $count', findRichText: true),
           ),
+          findsOneWidget,
         );
+        expect(preferences.getDouble(local.tp_pig_level_indexName), cap);
         await tester.pumpAndSettle();
         expect(reward, findsNothing);
 
@@ -472,7 +465,7 @@ void main() {
     (TPHomeStage.redApple, 1, 99.0, 9.50, null),
   ]) {
     testWidgets(
-      'Timed ${stage.name} reward at $initialBalance and $startingApples apples opens the correct receipt',
+      'Timed ${stage.name} reward at $initialBalance and $startingApples apples animates directly',
       (tester) async {
         final local = TPLocalProvider.instance;
         final previousDeadline = DateTime.now().subtract(
@@ -531,23 +524,22 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        if (stage.isApple) {
-          expect(appleReward, findsOneWidget);
-          expect(animation, findsNothing);
-        } else {
-          expect(appleReward, findsNothing);
-          expect(animation, findsOneWidget);
-          final overlayBounds = tester.getRect(
-            find.descendant(of: animation, matching: homeCard),
-          );
-          expect(
-            (overlayBounds.topLeft - homeBounds.topLeft).distance,
-            lessThan(.05),
-          );
-          expect(
-            (overlayBounds.bottomRight - homeBounds.bottomRight).distance,
-            lessThan(.05),
-          );
+        expect(appleReward, findsNothing);
+        final popup = tester.widget<TPEarningsAnimation>(animation);
+        expect(popup.appleAsset, TPHomeProgress.appleAsset(stage));
+        expect(popup.rewardLabel, displayedReward);
+        final overlayBounds = tester.getRect(
+          find.descendant(of: animation, matching: homeCard),
+        );
+        expect(
+          (overlayBounds.topLeft - homeBounds.topLeft).distance,
+          lessThan(.05),
+        );
+        expect(
+          (overlayBounds.bottomRight - homeBounds.bottomRight).distance,
+          lessThan(.05),
+        );
+        if (stage == TPHomeStage.cash) {
           expect(earnings(initialBalance), findsOneWidget);
         }
         await tester.pump(const Duration(milliseconds: 700));
@@ -576,28 +568,12 @@ void main() {
         expect(find.text('Bonus Chest!'), findsNothing);
         if (stage.isApple) {
           final offeredAmount = double.parse(displayedReward);
-          final popup = tester.widget<TPAppleRewardDialog>(appleReward);
-          expect(popup.stage, stage);
-          expect(popup.amount, offeredAmount);
           expect(savedApples, closeTo(startingApples + offeredAmount, .0001));
-          expect(popup.collected, savedApples);
-          await tester.tap(find.text('Continue', findRichText: true));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 350));
-          expect(appleReward, findsNothing);
         } else {
-          final amount = savedBalance - initialBalance;
           expect(savedApples, 0);
-          expect(TPHomeProgress.rewardLabel(stage, amount), displayedReward);
           expect(
-            find.descendant(
-              of: animation,
-              matching: find.text(
-                TPHomeProgress.rewardLabel(stage, amount),
-                findRichText: true,
-              ),
-            ),
-            findsOneWidget,
+            TPPaymentConfig.money(savedBalance - initialBalance),
+            displayedReward,
           );
           final platform = payment == 1 ? 'cashapp' : 'paypal';
           expect(
@@ -612,26 +588,36 @@ void main() {
             ),
             findsOneWidget,
           );
-          final sprite = find.descendant(
-            of: find.byKey(const ValueKey('tp-dialog-reward-flight-0')),
-            matching: find.byType(TPImg),
-          );
-          expect(
-            tester.widget<TPImg>(sprite).name,
-            'assets/image/onboarding/06_10/tp_onboarding_07_cash_bill.png',
-          );
           expect(earnings(initialBalance), findsNothing);
           expect(earnings(savedBalance), findsNothing);
-
-          final flightHeight = tester.getCenter(sprite).dy;
-          await tester.pump(const Duration(milliseconds: 120));
-          expect(tester.getCenter(sprite).dy, lessThan(flightHeight));
-          await tester.pump(const Duration(milliseconds: 650));
-          expect(earnings(savedBalance), findsOneWidget);
-          await tester.pump(const Duration(milliseconds: 200));
-          await tester.pump(const Duration(milliseconds: 200));
-          expect(animation, findsNothing);
         }
+        expect(
+          find.descendant(
+            of: animation,
+            matching: find.text(displayedReward, findRichText: true),
+          ),
+          findsOneWidget,
+        );
+        final sprite = find.descendant(
+          of: find.byKey(const ValueKey('tp-dialog-reward-flight-0')),
+          matching: find.byType(TPImg),
+        );
+        expect(
+          tester.widget<TPImg>(sprite).name,
+          TPHomeProgress.appleAsset(stage) ??
+              'assets/image/onboarding/06_10/tp_onboarding_07_cash_bill.png',
+        );
+        final flightHeight = tester.getCenter(sprite).dy;
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.getCenter(sprite).dy, lessThan(flightHeight));
+        await tester.pump(const Duration(milliseconds: 650));
+        if (stage == TPHomeStage.cash) {
+          expect(earnings(savedBalance), findsOneWidget);
+        }
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(animation, findsNothing);
+        expect(appleReward, findsNothing);
         final restartedDeadline = preferences.getInt(
           TPHomeProgress.timedBubbleReadyKey,
         )!;

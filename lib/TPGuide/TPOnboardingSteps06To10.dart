@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../TPDialog/TPQuizDialogs.dart';
+import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPResponsive.dart';
 import '../TPTool/TPText.dart';
@@ -52,6 +53,7 @@ class TPOnboardingSteps06To10 extends StatelessWidget {
         onClose: onClaimQuizPrize ?? onNext,
         onClaim: onClaimQuizPrize ?? onNext,
         rewardAmount: quizPrize ?? 0,
+        rewardStage: TPHomeStage.cash,
       ),
       11 => _TPOnboardingScanPreview(onNext: onNext),
       _ => throw ArgumentError.value(step, 'step', 'Expected steps 06–11'),

@@ -8,6 +8,7 @@ import 'package:treeperks/TPDialog/TPDiceDialogs.dart';
 import 'package:treeperks/TPDialog/TPDialogWidgets.dart';
 import 'package:treeperks/TPDialog/TPDialogs.dart';
 import 'package:treeperks/TPDialog/TPEventDialogs.dart';
+import 'package:treeperks/TPDialog/TPRewardDialogs.dart';
 import 'package:treeperks/TPTool/TPAdManger.dart';
 import 'package:treeperks/TPTool/TPHomeProgress.dart';
 import 'package:treeperks/TPTool/TPLocalProvider.dart';
@@ -88,6 +89,7 @@ void main() {
 
     final cashReward = find.byType(TPDiceTileReward);
     final appleReward = find.byType(TPAppleRewardDialog);
+    final earnings = find.byType(TPEarningsAnimation);
     final close = find.byIcon(Icons.close_rounded);
     final claimApple = find.descendant(
       of: appleReward,
@@ -185,6 +187,7 @@ void main() {
     }) async {
       final adCount = shown.length;
       final appleCount = local.tp_pig_level_index;
+      final dollarBalance = local.tp_dolas_number;
       final receipt = TPDialogs.showAppleReward(
         context,
         stage: stage,
@@ -202,6 +205,7 @@ void main() {
       expect(button, findsOneWidget);
       await tester.tap(button);
       await tester.pumpAndSettle();
+      expect(earnings, findsNothing);
 
       if (displayedAd != null) {
         expect(shown.skip(adCount), [displayedAd]);
@@ -210,16 +214,45 @@ void main() {
         if (rewarded) {
           await sendEvent('ReceivedReward', rewarded: true);
           expect(appleReward, findsOneWidget);
+          expect(earnings, findsNothing);
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
         }
         await sendEvent('Hidden', rewarded: rewarded);
+        if (rewarded) {
+          await tester.pump(const Duration(milliseconds: 350));
+          final animation = tester.widget<TPEarningsAnimation>(earnings);
+          expect(animation.appleAsset, TPHomeProgress.appleAsset(stage));
+          expect(animation.rewardLabel, '+0.25');
+          expect(
+            find.descendant(
+              of: earnings,
+              matching: find.text('10 / 10', findRichText: true),
+            ),
+            findsOneWidget,
+          );
+          expect(appleReward, findsNothing);
+          final apple = find.byKey(const ValueKey('tp-dialog-reward-flight-0'));
+          final y = tester.getCenter(apple).dy;
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(tester.getCenter(apple).dy, lessThan(y));
+          expect(local.tp_pig_level_index, appleCount);
+          await tester.pump(const Duration(milliseconds: 1700));
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(disableAnimations: true);
+        } else {
+          expect(earnings, findsNothing);
+        }
         await tester.pumpAndSettle();
       } else {
         expect(shown.skip(adCount), isEmpty);
       }
       expect(appleReward, findsNothing);
+      expect(earnings, findsNothing);
       expect(find.byType(TPAccountDialog), findsNothing);
       await receipt;
+      expect(shown.skip(adCount), [?displayedAd]);
       expect(local.tp_pig_level_index, appleCount);
+      expect(local.tp_dolas_number, dollarBalance);
     }
 
     await sendEvent('Loaded', rewarded: false);

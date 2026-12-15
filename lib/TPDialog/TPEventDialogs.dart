@@ -21,6 +21,9 @@ enum TPEventDialogKind {
   /// 运营 01 首次提现横幅。
   firstWithdrawal,
 
+  /// 收益达到里程碑后的鼓励对话。
+  withdrawalEncouragement,
+
   /// 运营 02 完善收款信息邀请。
   secureWinnings,
 
@@ -74,15 +77,19 @@ class TPEventDialog extends StatelessWidget {
     this.onPaymentSubmit,
     this.onRedeem,
     this.onCashOut,
+    this.earnings,
+    this.initialPaymentMethod = TPEventPaymentMethod.paypal,
   });
 
   final TPEventDialogKind kind;
   final VoidCallback onClose;
   final ValueChanged<TPEventDialogKind>? onNext;
-  final void Function(TPEventPaymentMethod method, String account)?
+  final Future<bool> Function(TPEventPaymentMethod method, String account)?
   onPaymentSubmit;
   final VoidCallback? onRedeem;
   final VoidCallback? onCashOut;
+  final double? earnings;
+  final TPEventPaymentMethod initialPaymentMethod;
 
   VoidCallback _next(TPEventDialogKind next) {
     final callback = onNext;
@@ -91,6 +98,8 @@ class TPEventDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final currentEarnings =
+        earnings ?? TPLocalProvider.instance.tp_dolas_number;
     return TPDialogStage(
       key: ValueKey(kind),
       children: switch (kind) {
@@ -111,6 +120,16 @@ class TPEventDialog extends StatelessWidget {
             effect: TPDialogEffect.rise,
           ),
         ],
+        TPEventDialogKind.withdrawalEncouragement => [
+          _tpEventAt(
+            23,
+            304,
+            329,
+            189,
+            _TPWithdrawalEncouragement(earnings: currentEarnings),
+            effect: TPDialogEffect.rise,
+          ),
+        ],
         TPEventDialogKind.secureWinnings => [
           _tpEventAt(
             8,
@@ -118,6 +137,7 @@ class TPEventDialog extends StatelessWidget {
             360,
             496,
             _TPSecureWinnings(
+              earnings: currentEarnings,
               onPrimary: _next(TPEventDialogKind.paymentInformation),
               onClose: onClose,
             ),
@@ -132,9 +152,13 @@ class TPEventDialog extends StatelessWidget {
             305,
             408,
             _TPPaymentInformation(
+              initialMethod: initialPaymentMethod,
               onSubmit:
                   onPaymentSubmit ??
-                  (_, _) => _next(TPEventDialogKind.withdrawalProgress)(),
+                  (_, _) async {
+                    _next(TPEventDialogKind.withdrawalProgress)();
+                    return true;
+                  },
             ),
             effect: TPDialogEffect.pop,
           ),
@@ -524,9 +548,76 @@ class _TPBannerStripe extends StatelessWidget {
   );
 }
 
-class _TPSecureWinnings extends StatelessWidget {
-  const _TPSecureWinnings({required this.onPrimary, required this.onClose});
+class _TPWithdrawalEncouragement extends StatelessWidget {
+  const _TPWithdrawalEncouragement({required this.earnings});
 
+  final double earnings;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Stack(
+      children: [
+        const Positioned.fill(
+          top: 35,
+          child: _TPEventPanel(topColor: Color(0xFFD3EDFD)),
+        ),
+        _tpEventAt(
+          130,
+          0,
+          69,
+          69,
+          const TPImg(name: 'assets/image/onboarding/01_05/tp_intro_coach.png'),
+          effect: TPDialogEffect.celebration,
+        ),
+        _tpEventAt(
+          20,
+          77,
+          289,
+          30,
+          const _TPEventText('Nice work!', 23, _tpInk, weight: FontWeight.w800),
+          effect: TPDialogEffect.fade,
+          delay: const Duration(milliseconds: 110),
+        ),
+        _tpEventAt(
+          25,
+          112,
+          279,
+          54,
+          _TPEventRichText(
+            color: _tpInk,
+            size: 16,
+            children: [
+              const TextSpan(text: "You've earned "),
+              TextSpan(
+                text: TPPaymentConfig.money(earnings),
+                style: const TextStyle(
+                  color: _tpGreen,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const TextSpan(
+                text:
+                    ' so far. Add your payment details to get ready for withdrawal.',
+              ),
+            ],
+          ),
+          effect: TPDialogEffect.rise,
+          delay: const Duration(milliseconds: 240),
+        ),
+      ],
+    ),
+  );
+}
+
+class _TPSecureWinnings extends StatelessWidget {
+  const _TPSecureWinnings({
+    required this.earnings,
+    required this.onPrimary,
+    required this.onClose,
+  });
+
+  final double earnings;
   final VoidCallback onPrimary;
   final VoidCallback onClose;
 
@@ -600,18 +691,20 @@ class _TPSecureWinnings extends StatelessWidget {
           309,
           310,
           36,
-          const _TPEventRichText(
-            color: Color(0xFF24243C),
+          _TPEventRichText(
+            color: const Color(0xFF24243C),
             children: [
-              TextSpan(text: 'Your Game Was A Success! To Send Your '),
+              const TextSpan(text: 'Your Game Was A Success! To Send Your '),
               TextSpan(
-                text: r'$626',
-                style: TextStyle(
+                text: TPPaymentConfig.money(earnings),
+                style: const TextStyle(
                   color: Color(0xFF29A413),
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              TextSpan(text: '\nIn Earnings, We Just Need Your Payout Info.'),
+              const TextSpan(
+                text: '\nIn Earnings, We Just Need Your Payout Info.',
+              ),
             ],
           ),
         ),
@@ -735,9 +828,14 @@ class _TPPanelNotch extends CustomPainter {
 }
 
 class _TPPaymentInformation extends StatefulWidget {
-  const _TPPaymentInformation({required this.onSubmit});
+  const _TPPaymentInformation({
+    required this.initialMethod,
+    required this.onSubmit,
+  });
 
-  final void Function(TPEventPaymentMethod method, String account) onSubmit;
+  final TPEventPaymentMethod initialMethod;
+  final Future<bool> Function(TPEventPaymentMethod method, String account)
+  onSubmit;
 
   @override
   State<_TPPaymentInformation> createState() => _TPPaymentInformationState();
@@ -745,8 +843,9 @@ class _TPPaymentInformation extends StatefulWidget {
 
 class _TPPaymentInformationState extends State<_TPPaymentInformation> {
   final _controller = TextEditingController();
-  var _method = TPEventPaymentMethod.paypal;
-  bool _showError = false;
+  late var _method = widget.initialMethod;
+  bool _submitting = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -754,14 +853,29 @@ class _TPPaymentInformationState extends State<_TPPaymentInformation> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_submitting) return;
     final account = _controller.text.trim();
     if (account.isEmpty) {
-      setState(() => _showError = true);
+      setState(() => _error = 'Enter your account or phone number.');
       return;
     }
     FocusScope.of(context).unfocus();
-    widget.onSubmit(_method, account);
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    bool saved;
+    try {
+      saved = await widget.onSubmit(_method, account);
+    } catch (_) {
+      saved = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      if (!saved) _error = 'Could not save your payment details. Try again.';
+    });
   }
 
   @override
@@ -792,7 +906,9 @@ class _TPPaymentInformationState extends State<_TPPaymentInformation> {
             _TPPaymentChoice(
               method: method,
               selected: method == _method,
-              onSelected: () => setState(() => _method = method),
+              onSelected: () {
+                if (!_submitting) setState(() => _method = method);
+              },
             ),
           ),
         _tpEventAt(
@@ -819,15 +935,18 @@ class _TPPaymentInformationState extends State<_TPPaymentInformation> {
             child: TextField(
               key: const ValueKey('tp-event-payment-account'),
               controller: _controller,
+              readOnly: _submitting,
+              autocorrect: false,
+              enableSuggestions: false,
               style: _tpEventTextStyle(16, Colors.black),
               textAlign: TextAlign.center,
               keyboardType: _method == TPEventPaymentMethod.cashApp
-                  ? TextInputType.phone
+                  ? TextInputType.text
                   : TextInputType.emailAddress,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
               onChanged: (_) {
-                if (_showError) setState(() => _showError = false);
+                if (_error != null) setState(() => _error = null);
               },
               decoration: InputDecoration(
                 isDense: true,
@@ -850,11 +969,10 @@ class _TPPaymentInformationState extends State<_TPPaymentInformation> {
           277,
           46,
           _TPEventText(
-            _showError
-                ? 'Enter your account or phone number.'
-                : 'Direct to Your paypal  Instant Payment\nDirect to Your cash app Instant Payment',
+            _error ??
+                'Direct to Your paypal  Instant Payment\nDirect to Your cash app Instant Payment',
             12,
-            _showError ? const Color(0xFFBD261B) : const Color(0xFF777777),
+            _error != null ? const Color(0xFFBD261B) : const Color(0xFF777777),
             maxLines: 2,
           ),
         ),
@@ -866,7 +984,7 @@ class _TPPaymentInformationState extends State<_TPPaymentInformation> {
           57,
           TPDialogButton(
             key: const ValueKey('tp-event-payment-submit'),
-            label: 'Submit',
+            label: _submitting ? 'Saving…' : 'Submit',
             onPressed: _submit,
           ),
         ),
@@ -1957,6 +2075,10 @@ class _TPAppleMilestoneState extends State<_TPAppleMilestone>
     final appleColor = isGolden ? 'Golden' : 'Red';
     final remaining = goal - widget.collected;
     final appleLabel = remaining == 1 ? 'Apple' : 'Apples';
+    final withdrawalAmount = TPPaymentConfig.money(
+      TPPaymentConfig.firstWithdrawalAmount,
+      decimals: 0,
+    );
     const gold = Color(0xFFFFCC00);
     const outline = Shadow(
       color: Color(0xFF822000),
@@ -2113,32 +2235,37 @@ class _TPAppleMilestoneState extends State<_TPAppleMilestone>
             461,
             323,
             29,
-            _TPEventRichText(
-              color: const Color(0xFFFFFDD3),
-              weight: FontWeight.w600,
-              children: [
-                if (remaining == 0)
-                  TextSpan(text: 'All $goal Red Apples Collected')
-                else ...[
-                  const TextSpan(text: 'Just '),
-                  TextSpan(
-                    text: _tpAppleQuantity(remaining),
-                    style: const TextStyle(
-                      color: Color(0xFFFF4221),
-                      fontWeight: FontWeight.bold,
-                    ),
+            isGolden
+                ? _TPEventRichText(
+                    color: const Color(0xFFFFFDD3),
+                    weight: FontWeight.w600,
+                    children: [
+                      const TextSpan(text: 'Just '),
+                      TextSpan(
+                        text: _tpAppleQuantity(remaining),
+                        style: const TextStyle(
+                          color: Color(0xFFFF4221),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      TextSpan(text: ' Golden $appleLabel To Cash Out '),
+                      TextSpan(
+                        text: withdrawalAmount,
+                        style: const TextStyle(color: Color(0xFF3FFF3C)),
+                      ),
+                    ],
+                  )
+                : _TPEventText(
+                    remaining == 0
+                        ? 'All $goal Red Apples Collected'
+                        : '${_tpAppleQuantity(remaining)} More '
+                              '${appleLabel.toLowerCase()} to reach your '
+                              '$withdrawalAmount',
+                    21,
+                    const Color(0xFFFF5757),
+                    weight: FontWeight.w500,
+                    maxLines: 1,
                   ),
-                  TextSpan(text: ' $appleColor $appleLabel To Cash Out '),
-                  TextSpan(
-                    text: TPPaymentConfig.money(
-                      TPPaymentConfig.firstWithdrawalAmount,
-                      decimals: 0,
-                    ),
-                    style: const TextStyle(color: Color(0xFF3FFF3C)),
-                  ),
-                ],
-              ],
-            ),
           ),
         _tpEventAt(
           69,

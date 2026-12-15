@@ -15,14 +15,14 @@ void main() {
 
   setUpAll(() async => progress = await TPGameProgress.load());
 
-  test('Loads first prizes, time intervals, wheel threshold and tasks', () {
+  test('Loads first prizes, time intervals, reward thresholds and tasks', () {
     expect(progress.firstAdPrize, 22.86);
     expect(progress.firstApplePrize, 3);
     expect(progress.firstGoldPrize, 1);
     expect(progress.notificationPrize, 5);
     expect(progress.bubbleInterval, const Duration(minutes: 30));
     expect(progress.birdInterval, const Duration(minutes: 2));
-    expect(progress.birdChestCount, 4);
+    expect(progress.birdChestCount, 3);
     expect(progress.hasEnoughWheelSymbols(2), isFalse);
     expect(progress.hasEnoughWheelSymbols(3), isTrue);
     expect(progress.withdrawalTasks.single.title, 'quiz');

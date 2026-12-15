@@ -49,6 +49,8 @@ class TPQuizDialog extends StatelessWidget {
     this.onClaim,
     this.rewardAmount = 0,
     this.rewardStage,
+    this.requiresAd = false,
+    this.showCloseButton = false,
   });
 
   final TPQuizDialogKind kind;
@@ -57,6 +59,8 @@ class TPQuizDialog extends StatelessWidget {
   final VoidCallback? onClaim;
   final double rewardAmount;
   final TPHomeStage? rewardStage;
+  final bool requiresAd;
+  final bool showCloseButton;
 
   VoidCallback _next(TPQuizDialogKind next) {
     final callback = onNext;
@@ -71,10 +75,10 @@ class TPQuizDialog extends StatelessWidget {
         TPQuizDialogKind.rewards => [
           if (rewardStage case final stage?)
             Positioned(
-              left: 18,
-              top: 48,
-              width: 339,
-              height: 144,
+              left: 0,
+              right: 0,
+              top: 77,
+              height: 86,
               child: _TPQuizRewardBulletins(
                 key: const ValueKey('tp-quiz-reward-bulletin'),
                 stage: stage,
@@ -89,8 +93,10 @@ class TPQuizDialog extends StatelessWidget {
               effect: TPDialogEffect.celebration,
               child: _TPQuizRewards(
                 onClaim: onClaim ?? _next(TPQuizDialogKind.continueQuiz),
+                onClose: showCloseButton ? onClose : null,
                 amount: rewardAmount,
                 stage: rewardStage,
+                requiresAd: requiresAd,
               ),
             ),
           ),
@@ -451,9 +457,13 @@ class _TPQuizRewardBulletins extends StatefulWidget {
   State<_TPQuizRewardBulletins> createState() => _TPQuizRewardBulletinsState();
 }
 
-class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins> {
-  static const _visibleRows = 3;
-  static const _rotationDelay = Duration(seconds: 4);
+class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins>
+    with WidgetsBindingObserver {
+  static const _frameInterval = Duration(milliseconds: 16);
+  static const _framesPerPass = 320;
+  static const _pillWidth = 315.0;
+  static const _pillGap = 58.0;
+  static const _lanePhases = [.45, 0.0];
   static const _cashMessages = [
     r'Just started and already earned **$32.65** from watching ads!',
     'A few videos in, and my balance is already growing.',
@@ -480,9 +490,14 @@ class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins> {
     'Payout confirmed. Time to keep earning.',
   ];
 
-  late final _samples = _shuffledSamples();
-  Timer? _rotation;
-  int _first = 0;
+  late var _samples = _shuffledSamples();
+  final _progress = ValueNotifier<double>(.5);
+  Timer? _clock;
+  var _frame = _framesPerPass ~/ 2;
+  var _cycle = 0;
+  var _allowMotion = false;
+  var _reducedMotion = false;
+  var _foreground = true;
 
   List<({String message, String avatar})> _shuffledSamples() {
     final messages = [
@@ -506,56 +521,125 @@ class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    final lifecycle = binding.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _rotation?.cancel();
-    if (TickerMode.valuesOf(context).enabled &&
-        !MediaQuery.disableAnimationsOf(context)) {
-      _rotation = Timer.periodic(_rotationDelay, (_) {
-        setState(() => _first = (_first + 1) % _samples.length);
-      });
+    _reducedMotion = MediaQuery.disableAnimationsOf(context);
+    _allowMotion = TickerMode.valuesOf(context).enabled && !_reducedMotion;
+    _syncClock();
+  }
+
+  @override
+  void didUpdateWidget(_TPQuizRewardBulletins oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.stage != oldWidget.stage) _samples = _shuffledSamples();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncClock();
+  }
+
+  void _syncClock() {
+    if (!_allowMotion || !_foreground) {
+      _clock?.cancel();
+      _clock = null;
+      return;
     }
+    var previousTick = 0;
+    _clock ??= Timer.periodic(_frameInterval, (timer) {
+      final elapsed = _frame + timer.tick - previousTick;
+      previousTick = timer.tick;
+      final passes = elapsed ~/ _framesPerPass;
+      _frame = elapsed % _framesPerPass;
+      if (passes > 0) setState(() => _cycle += passes);
+      _progress.value = _frame / _framesPerPass;
+    });
   }
 
   @override
   void dispose() {
-    _rotation?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _clock?.cancel();
+    _progress.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(
-          height: 20,
-          child: TPText(
-            text: 'Sample player activity',
-            size: 13,
-            color: Color(0xFFFFF3D7),
-            weight: FontWeight.w600,
-          ),
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Semantics(
+      container: true,
+      label: 'Sample player activity',
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (lane, phase) in _lanePhases.indexed)
+              SizedBox(
+                key: ValueKey('tp-quiz-reward-bulletin-$lane'),
+                height: 23,
+                child: ClipRect(
+                  child: _buildLane(lane, phase, constraints.maxWidth),
+                ),
+              ),
+          ],
         ),
-        for (var row = 0; row < _visibleRows; row++)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 3),
-            child: SizedBox(
-              key: ValueKey('tp-quiz-reward-bulletin-$row'),
-              height: 37,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 260),
-                transitionBuilder: (child, animation) => SlideTransition(
-                  position: Tween(
-                    begin: const Offset(0, .12),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: FadeTransition(opacity: animation, child: child),
+      ),
+    ),
+  );
+
+  Widget _buildLane(int lane, double phase, double viewportWidth) {
+    final pillWidth = math.min(_pillWidth, viewportWidth);
+    if (_reducedMotion) {
+      return Align(
+        alignment: lane == 0 ? Alignment.centerRight : Alignment.centerLeft,
+        child: SizedBox(
+          width: pillWidth,
+          height: double.infinity,
+          child: _TPQuizRewardBulletin(sample: _samples[lane]),
+        ),
+      );
+    }
+
+    final stride = pillWidth + _pillGap;
+    final count = ((viewportWidth + pillWidth) / stride + phase).ceil();
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        for (var slot = 0; slot < count; slot++)
+          Positioned(
+            key: ValueKey(_cycle - slot),
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: pillWidth,
+            child: ValueListenableBuilder<double>(
+              valueListenable: _progress,
+              child: _TPQuizRewardBulletin(
+                sample:
+                    _samples[((_cycle - slot) * _lanePhases.length + lane) %
+                        _samples.length],
+              ),
+              // On each wrap the same pill advances one slot at the same x.
+              builder: (context, progress, child) => Transform.translate(
+                key: ValueKey(
+                  'tp-quiz-reward-bulletin-flight-$lane-${_cycle - slot}',
                 ),
-                child: _TPQuizRewardBulletin(
-                  key: ValueKey((_first + row) % _samples.length),
-                  sample: _samples[(_first + row) % _samples.length],
+                offset: Offset(
+                  stride * (slot + progress - phase) - pillWidth,
+                  0,
                 ),
+                child: child,
               ),
             ),
           ),
@@ -565,7 +649,7 @@ class _TPQuizRewardBulletinsState extends State<_TPQuizRewardBulletins> {
 }
 
 class _TPQuizRewardBulletin extends StatelessWidget {
-  const _TPQuizRewardBulletin({super.key, required this.sample});
+  const _TPQuizRewardBulletin({required this.sample});
 
   final ({String message, String avatar}) sample;
 
@@ -573,23 +657,22 @@ class _TPQuizRewardBulletin extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xFFFCF4C0),
-        borderRadius: BorderRadius.circular(20),
+        color: const Color(0xFFF3F4F5),
+        borderRadius: BorderRadius.circular(30),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 7),
         child: Row(
           children: [
             ClipOval(
-              child: TPImg(name: sample.avatar, size: 27, fit: BoxFit.cover),
+              child: TPImg(name: sample.avatar, size: 16, fit: BoxFit.cover),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Expanded(
               child: TPFitText(
                 align: TextAlign.start,
-                maxLines: 2,
                 span: TextSpan(
-                  style: _tpQuizTextStyle(12, const Color(0xFF23310F)),
+                  style: _tpQuizTextStyle(11, const Color(0xFF142016)),
                   children: [
                     for (final (index, part)
                         in sample.message.split('**').indexed)
@@ -597,8 +680,9 @@ class _TPQuizRewardBulletin extends StatelessWidget {
                         text: part,
                         style: index.isOdd
                             ? const TextStyle(
-                                color: Color(0xFF237A2A),
+                                color: Color(0xFF009D17),
                                 fontWeight: FontWeight.w900,
+                                fontStyle: FontStyle.italic,
                               )
                             : null,
                       ),
@@ -616,13 +700,17 @@ class _TPQuizRewardBulletin extends StatelessWidget {
 class _TPQuizRewards extends StatelessWidget {
   const _TPQuizRewards({
     required this.onClaim,
+    this.onClose,
     required this.amount,
     required this.stage,
+    required this.requiresAd,
   });
 
   final VoidCallback onClaim;
+  final VoidCallback? onClose;
   final double amount;
   final TPHomeStage? stage;
+  final bool requiresAd;
 
   static const _green = Color(0xFF1BAD14);
   static const _brown = Color(0xFF5A1700);
@@ -832,6 +920,7 @@ class _TPQuizRewards extends StatelessWidget {
           height: 59,
           child: Semantics(
             button: true,
+            hint: requiresAd ? 'Plays a rewarded ad' : null,
             child: Material(
               color: Colors.transparent,
               child: Ink(
@@ -867,6 +956,22 @@ class _TPQuizRewards extends StatelessWidget {
             ),
           ),
         ),
+        if (requiresAd)
+          const Positioned(
+            right: 36,
+            top: 313,
+            child: IgnorePointer(child: ExcludeSemantics(child: TPAdBadge())),
+          ),
+        if (onClose case final close?)
+          Positioned(
+            right: 3,
+            top: 39,
+            child: TPDialogCloseButton(
+              key: const ValueKey('tp-quiz-reward-close'),
+              color: _brown,
+              onPressed: close,
+            ),
+          ),
       ],
     );
   }

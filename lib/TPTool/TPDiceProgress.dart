@@ -34,6 +34,7 @@ class TPDiceProgress extends ChangeNotifier {
 
   static final instance = TPDiceProgress();
   static const storageKey = 'tp_dice_gameplay';
+  static const quizDiceGuideSeenKey = 'tp_quiz_dice_guide_seen';
   static const wheelIntroSeenKey = 'tp_dice_wheel_intro_seen';
   static const initialThrows = 3;
   static const tileCount = 12;

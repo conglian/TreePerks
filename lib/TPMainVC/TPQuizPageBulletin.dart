@@ -8,7 +8,7 @@ import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPPaymentConfig.dart';
 import '../TPTool/TPResponsive.dart';
 
-/// Scrolls locally generated Quiz activity in a continuous lane.
+/// Scrolls locally generated Quiz activity in two staggered lanes.
 class TPQuizPageBulletin extends StatefulWidget {
   const TPQuizPageBulletin({
     super.key = const ValueKey('tp-quiz-page-bulletin'),
@@ -23,6 +23,10 @@ class TPQuizPageBulletin extends StatefulWidget {
   final double dollarBalance;
   final double applesCollected;
 
+  static const _laneHeight = 19.0;
+  static const _laneGap = 11.0;
+  static const height = _laneHeight * 2 + _laneGap;
+
   @override
   State<TPQuizPageBulletin> createState() => _TPQuizPageBulletinState();
 }
@@ -33,17 +37,19 @@ typedef _QuizFlight = ({int id, _QuizActivity activity});
 class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
     with WidgetsBindingObserver {
   static const _frameInterval = Duration(milliseconds: 16);
-  static const _framesBetweenMessages = 240;
+  // Preserve scroll speed with the wider gap between messages.
+  static const _framesBetweenMessages = 280;
   static const _reducedMotionInterval = Duration(seconds: 8);
   static const _stripWidth = 311.0;
-  static const _stripGap = 24.0;
+  static const _stripGap = 80.0;
+  static const _laneDelays = [0.0, .43];
   static const _nameCharacters =
       'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
   final _random = Random();
   final _laneProgress = ValueNotifier<double>(.5);
-  final _flights = <_QuizFlight>[];
-  late _QuizActivity _staticActivity = _sample();
+  final _lanes = List.generate(_laneDelays.length, (_) => <_QuizFlight>[]);
+  late List<_QuizActivity> _staticActivities = _sampleBatch();
   Timer? _timer;
   var _frame = _framesBetweenMessages ~/ 2;
   var _nextId = 0;
@@ -68,7 +74,7 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
     if (_reduceMotion != reduceMotion) {
       _stopTimer();
       _reduceMotion = reduceMotion;
-      if (reduceMotion) _staticActivity = _sample();
+      if (reduceMotion) _staticActivities = _sampleBatch();
     }
     _syncTimer();
   }
@@ -81,7 +87,7 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
             widget.stage != oldWidget.stage ||
             widget.dollarBalance != oldWidget.dollarBalance ||
             widget.applesCollected != oldWidget.applesCollected)) {
-      _staticActivity = _sample();
+      _staticActivities = _sampleBatch();
     }
   }
 
@@ -98,7 +104,7 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
     }
     _timer ??= _reduceMotion
         ? Timer.periodic(_reducedMotionInterval, (_) {
-            setState(() => _staticActivity = _sample());
+            setState(() => _staticActivities = _sampleBatch());
           })
         : _startFlightClock();
   }
@@ -111,8 +117,12 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
       previousTick = timer.tick;
       _frame = nextFrame % _framesBetweenMessages;
       final arrivals = nextFrame ~/ _framesBetweenMessages;
-      if (arrivals > 0 && _flights.isNotEmpty) {
-        setState(() => _insertFlights(arrivals));
+      if (arrivals > 0 && _lanes.first.isNotEmpty) {
+        setState(() {
+          for (final flights in _lanes) {
+            _insertFlights(flights, arrivals);
+          }
+        });
       }
       _laneProgress.value = _frame / _framesBetweenMessages;
     });
@@ -120,21 +130,24 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
 
   _QuizFlight _newFlight() => (id: _nextId++, activity: _sample());
 
-  void _insertFlights(int arrivals) {
-    final capacity = _flights.length;
+  void _insertFlights(List<_QuizFlight> flights, int arrivals) {
+    final capacity = flights.length;
     final entering = List.generate(
       min(arrivals, capacity),
       (_) => _newFlight(),
     );
     // Advancing retained strips by one slot preserves their positions at the wrap.
-    _flights.insertAll(0, entering.reversed);
-    _flights.removeRange(capacity, _flights.length);
+    flights.insertAll(0, entering.reversed);
+    flights.removeRange(capacity, flights.length);
   }
 
   void _stopTimer() {
     _timer?.cancel();
     _timer = null;
   }
+
+  List<_QuizActivity> _sampleBatch() =>
+      List.generate(_laneDelays.length, (_) => _sample());
 
   _QuizActivity _sample() {
     final suffix = List.generate(
@@ -207,57 +220,72 @@ class _TPQuizPageBulletinState extends State<TPQuizPageBulletin>
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
-    child: ClipRect(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final viewportWidth = constraints.maxWidth;
-          final stripWidth = min(viewportWidth, _stripWidth);
-          if (_reduceMotion) {
-            return Center(
-              child: SizedBox(
-                width: stripWidth,
-                height: constraints.maxHeight,
-                child: _buildStrip(_staticActivity),
+    child: LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          for (final (lane, delay) in _laneDelays.indexed) ...[
+            if (lane > 0) const SizedBox(height: TPQuizPageBulletin._laneGap),
+            Expanded(
+              child: ClipRect(
+                key: ValueKey('tp-quiz-bulletin-lane-$lane'),
+                child: _buildLane(lane, delay, constraints.maxWidth),
               ),
-            );
-          }
-          final stride = stripWidth + _stripGap;
-          final capacity = ((viewportWidth + stripWidth) / stride).ceil();
-          while (_flights.length < capacity) {
-            _flights.add(_newFlight());
-          }
-          if (_flights.length > capacity) {
-            _flights.removeRange(capacity, _flights.length);
-          }
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              for (final (index, flight) in _flights.indexed)
-                Positioned(
-                  key: ValueKey(flight.id),
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: stripWidth,
-                  child: ValueListenableBuilder<double>(
-                    valueListenable: _laneProgress,
-                    child: _buildStrip(flight.activity),
-                    builder: (context, progress, child) => Transform.translate(
-                      key: ValueKey('tp-quiz-bulletin-flight-${flight.id}'),
-                      offset: Offset(
-                        stride * (index + progress) - stripWidth,
-                        0,
-                      ),
-                      child: child,
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
+            ),
+          ],
+        ],
       ),
     ),
   );
+
+  Widget _buildLane(int lane, double delay, double viewportWidth) {
+    final stripWidth = min(viewportWidth, _stripWidth);
+    if (_reduceMotion) {
+      return Align(
+        alignment: lane == 0 ? Alignment.centerLeft : Alignment.centerRight,
+        child: SizedBox(
+          width: stripWidth,
+          height: double.infinity,
+          child: _buildStrip(_staticActivities[lane]),
+        ),
+      );
+    }
+
+    final stride = stripWidth + _stripGap;
+    // The delayed lane retains any strip that is still crossing the right edge.
+    final capacity = ((viewportWidth + stripWidth) / stride + delay).ceil();
+    final flights = _lanes[lane];
+    while (flights.length < capacity) {
+      flights.add(_newFlight());
+    }
+    if (flights.length > capacity) {
+      flights.removeRange(capacity, flights.length);
+    }
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        for (final (index, flight) in flights.indexed)
+          Positioned(
+            key: ValueKey(flight.id),
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: stripWidth,
+            child: ValueListenableBuilder<double>(
+              valueListenable: _laneProgress,
+              child: _buildStrip(flight.activity),
+              builder: (context, progress, child) => Transform.translate(
+                key: ValueKey('tp-quiz-bulletin-flight-${flight.id}'),
+                offset: Offset(
+                  stride * (index + progress - delay) - stripWidth,
+                  0,
+                ),
+                child: child,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 
   Widget _buildStrip(_QuizActivity activity) {
     return DecoratedBox(

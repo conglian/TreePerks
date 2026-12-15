@@ -2,12 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart'
-    show MatrixUtils, RenderAbstractViewport;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../TPDialog/TPAccountDialogs.dart';
 import '../TPDialog/TPDialogWidgets.dart' show TPAdBadge;
+import '../TPDialog/TPDialogWidgets.dart' show TPDialogStage;
 import '../TPDialog/TPDialogs.dart';
 import '../TPDialog/TPRewardDialogs.dart';
 import '../TPTool/TPDailyCheckIn.dart';
@@ -39,6 +38,7 @@ class TPHomePage extends StatefulWidget {
     this.showTree = true,
     this.isOnboarding = false,
     this.autoCheckIn = false,
+    this.autoFirstCheckIn = false,
   });
 
   final VoidCallback? onDice;
@@ -47,6 +47,7 @@ class TPHomePage extends StatefulWidget {
   final bool showTree;
   final bool isOnboarding;
   final bool autoCheckIn;
+  final bool autoFirstCheckIn;
 
   static const backgroundColor = Color(0xFFF4F5F9);
 
@@ -315,6 +316,10 @@ class _TPHomePageState extends State<TPHomePage>
                 stage: stage,
                 amount: prize,
                 onAdLimit: widget.onDice,
+                appleBalance: (
+                  card: _rewardBalanceCard(stage),
+                  bounds: _visibleBalanceBounds(),
+                ),
               )
             : await TPDialogs.playRewardAd(context, onAdLimit: widget.onDice);
         if (approved != true) return;
@@ -340,10 +345,10 @@ class _TPHomePageState extends State<TPHomePage>
           stage,
           settlement.displayAmount,
           rewardAdCompleted: !timed,
+          directAnimation: timed,
         );
       }
       if (timed &&
-          !stage.isApple &&
           mounted &&
           _foreground &&
           _foregroundGeneration == foregroundGeneration) {
@@ -363,54 +368,37 @@ class _TPHomePageState extends State<TPHomePage>
     double amount, {
     TPHomeStage? treeStage,
     bool rewardAdCompleted = false,
+    bool directAnimation = false,
   }) => TPDialogs.showHomeEarnings(
     context,
     stage: stage,
     amount: amount,
     rewardAdCompleted: rewardAdCompleted,
+    directAnimation: directAnimation,
     paymentIndex: _local.tp_account_seled_index,
     balanceBounds: _visibleBalanceBounds(),
-    balanceCard: TPHomeBalance(
-      onCash: null,
-      progress: const AlwaysStoppedAnimation<double>(1),
-      rewardStage: stage,
+    balanceCard: _rewardBalanceCard(
+      stage,
       startingBalance: stage == TPHomeStage.cash
           ? _local.tp_dolas_number - amount
           : null,
-      rollMilliseconds: TPEarningsAnimation.balanceRollMilliseconds,
     ),
     tree: widget.showTree
         ? TPHomeTree.poster(treeStage ?? stage)
         : const SizedBox.shrink(),
   );
 
-  /// 在弹窗所在的 Overlay 坐标系中获取首页余额卡的位置。
-  Rect? _visibleBalanceBounds() {
-    final card = _balanceCardKey.currentContext?.findRenderObject();
-    final overlay = Navigator.of(
-      context,
-      rootNavigator: true,
-    ).overlay?.context.findRenderObject();
-    if (card is! RenderBox || !card.hasSize || overlay is! RenderBox) {
-      return null;
-    }
-    final bounds = MatrixUtils.transformRect(
-      card.getTransformTo(overlay),
-      Offset.zero & card.size,
-    );
-    if (!bounds.isFinite || bounds.isEmpty) return null;
-    final RenderObject? viewport = RenderAbstractViewport.maybeOf(card);
-    if (viewport is RenderBox && viewport.hasSize) {
-      final visible = MatrixUtils.transformRect(
-        viewport.getTransformTo(overlay),
-        Offset.zero & viewport.size,
+  Widget _rewardBalanceCard(TPHomeStage stage, {double? startingBalance}) =>
+      TPHomeBalance(
+        onCash: null,
+        progress: const AlwaysStoppedAnimation<double>(1),
+        rewardStage: stage,
+        startingBalance: startingBalance,
+        rollMilliseconds: TPEarningsAnimation.balanceRollMilliseconds,
       );
-      if (bounds.top < visible.top || bounds.bottom > visible.bottom) {
-        return null;
-      }
-    }
-    return bounds;
-  }
+
+  Rect? _visibleBalanceBounds() =>
+      TPDialogStage.visibleBoundsOf(context, _balanceCardKey);
 
   Future<void> _collectBird() async {
     final preferences = _preferences;
@@ -480,7 +468,11 @@ class _TPHomePageState extends State<TPHomePage>
       });
       _syncBird();
       if (settlement != null) {
-        await _showEarnings(stage, settlement.displayAmount);
+        await _showEarnings(
+          stage,
+          settlement.displayAmount,
+          directAnimation: true,
+        );
       }
     } catch (error) {
       ASLogger.instance.warning(
@@ -499,11 +491,11 @@ class _TPHomePageState extends State<TPHomePage>
         _checkIn == null ||
         !_visible ||
         preferences == null ||
-        !TPDailyCheckIn.hasStarted(preferences)) {
+        (!widget.autoFirstCheckIn && !TPDailyCheckIn.hasStarted(preferences))) {
       return;
     }
     _dailyPromptChecked = true;
-    if (_checkIn!.claimedToday) return;
+    if (TPDailyCheckIn.read(preferences, DateTime.now()).claimedToday) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _visible) unawaited(_showDailyCheckIn());
     });

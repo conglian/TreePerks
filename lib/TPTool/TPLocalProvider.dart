@@ -28,6 +28,8 @@ class TPLocalProvider extends ChangeNotifier {
 
   final TPThresholdTrigger _trigger = TPThresholdTrigger();
   Future<void>? _triggerInitialization;
+  static const _paymentInformationKey = 'tp_payment_information';
+  bool _savingPaymentInformation = false;
 
   // SJTXModel txEntity = SJTXModel();
 
@@ -337,7 +339,9 @@ class TPLocalProvider extends ChangeNotifier {
   void restoreTreeLevel(SharedPreferences preferences) {
     final level = preferences.getInt(tp_pig_levelName) ?? 0;
     final apples = preferences.get(tp_pig_level_indexName);
-    final collected = apples is num && apples.isFinite ? apples.toDouble() : 0.0;
+    final collected = apples is num && apples.isFinite
+        ? apples.toDouble()
+        : 0.0;
     final withdrawing = preferences.getBool(tp_tx_ing_statusName) ?? false;
     if (tp_pig_level == level &&
         tp_pig_level_index == collected &&
@@ -357,6 +361,92 @@ class TPLocalProvider extends ChangeNotifier {
     if (payment == tp_account_seled_index) return;
     tp_account_seled_index = payment;
     notifyListeners();
+  }
+
+  /// 收款平台随账户保存，现金页切换当前显示的平台时不会改变绑定关系。
+  ({int method, String account})? readPaymentInformation(
+    SharedPreferences preferences,
+  ) {
+    if (preferences.getStringList(_paymentInformationKey) case [
+      final payment,
+      final account,
+    ]) {
+      final method = int.tryParse(payment);
+      if (method != null &&
+          TPPaymentConfig.paymentIndex(method) == method &&
+          account.trim().isNotEmpty) {
+        return (method: method, account: account.trim());
+      }
+    }
+    final account = preferences.getString(tp_account_idName)?.trim();
+    if (account == null || account.isEmpty) return null;
+    return (
+      method: TPPaymentConfig.paymentIndex(
+        preferences.getInt(tp_account_seled_indexName) ?? 0,
+      ),
+      account: account,
+    );
+  }
+
+  bool hasPaymentInformation(SharedPreferences preferences) =>
+      readPaymentInformation(preferences) != null;
+
+  /// 本地保存表单，同时保留已有余额卡使用的收款平台偏好。
+  Future<bool> savePaymentInformation(int method, String account) async {
+    final value = account.trim();
+    if (_savingPaymentInformation ||
+        value.isEmpty ||
+        TPPaymentConfig.paymentIndex(method) != method) {
+      return false;
+    }
+
+    _savingPaymentInformation = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final previousMethod = preferences.getInt(tp_account_seled_indexName);
+      final previousAccount = preferences.getString(tp_account_idName);
+      final previousInformation = preferences.getStringList(
+        _paymentInformationKey,
+      );
+      try {
+        final saved =
+            await preferences.setInt(tp_account_seled_indexName, method) &&
+            await preferences.setString(tp_account_idName, value) &&
+            await preferences.setStringList(_paymentInformationKey, [
+              method.toString(),
+              value,
+            ]);
+        if (saved) {
+          tp_account_seled_index = TPPaymentConfig.paymentIndex(
+            preferences.getInt(tp_account_seled_indexName) ?? method,
+          );
+          tp_account_id = value;
+          notifyListeners();
+          return true;
+        }
+      } catch (_) {
+        // 保存失败时保留原收款信息，交给表单提示重试。
+      }
+      await Future.wait([
+        previousMethod == null
+            ? preferences.remove(tp_account_seled_indexName)
+            : preferences.setInt(tp_account_seled_indexName, previousMethod),
+        previousAccount == null
+            ? preferences.remove(tp_account_idName)
+            : preferences.setString(tp_account_idName, previousAccount),
+        previousInformation == null
+            ? preferences.remove(_paymentInformationKey)
+            : preferences.setStringList(
+                _paymentInformationKey,
+                previousInformation,
+              ),
+      ]);
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      _savingPaymentInformation = false;
+    }
   }
 
   // 3. 初始化：从本地存储加载数据（组件初始化时调用）
@@ -478,7 +568,7 @@ class TPLocalProvider extends ChangeNotifier {
     tp_scratch_status_7 = prefs.getBool('tp_scratch_status_7') ?? true;
     tp_scratch_status_8 = prefs.getBool('tp_scratch_status_8') ?? true;
     tp_ratio_str = prefs.getString('tp_ratio_str') ?? '90';
-    tp_account_id = prefs.getString('tp_account_id') ?? '';
+    tp_account_id = readPaymentInformation(prefs)?.account ?? '';
     tp_tx_list = prefs.getString("tp_tx_list") ?? "";
     // init tx
     // if (tp_tx_list.isEmpty) {

@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show MatrixUtils, RenderAbstractViewport;
 
 import '../TPTool/TPImg.dart';
 import '../TPTool/TPText.dart';
@@ -24,6 +26,34 @@ class TPDialogStage extends StatelessWidget {
   final List<Widget> children;
   final List<Widget> Function(Rect stageBounds)? builder;
   final Alignment alignment;
+
+  /// 获取当前可见余额卡在根 Overlay 中的位置，供奖励飞入动画对齐。
+  static Rect? visibleBoundsOf(BuildContext context, GlobalKey key) {
+    final card = key.currentContext?.findRenderObject();
+    final overlay = Navigator.of(
+      context,
+      rootNavigator: true,
+    ).overlay?.context.findRenderObject();
+    if (card is! RenderBox || !card.hasSize || overlay is! RenderBox) {
+      return null;
+    }
+    final bounds = MatrixUtils.transformRect(
+      card.getTransformTo(overlay),
+      Offset.zero & card.size,
+    );
+    if (!bounds.isFinite || bounds.isEmpty) return null;
+    final RenderObject? viewport = RenderAbstractViewport.maybeOf(card);
+    if (viewport is RenderBox && viewport.hasSize) {
+      final visible = MatrixUtils.transformRect(
+        viewport.getTransformTo(overlay),
+        Offset.zero & viewport.size,
+      );
+      if (bounds.top < visible.top || bounds.bottom > visible.bottom) {
+        return null;
+      }
+    }
+    return bounds;
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -1,3 +1,4 @@
+import 'package:cloudx_flutter/cloudx.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ import 'package:treeperks/TPMainVC/TPHomeTree.dart';
 import 'package:treeperks/TPMainVC/TPQuizPage.dart';
 import 'package:treeperks/TPMainVC/TPQuizPageBulletin.dart';
 import 'package:treeperks/TPTool/TPAdManger.dart';
+import 'package:treeperks/TPTool/TPDailyCheckIn.dart';
 import 'package:treeperks/TPTool/TPDiceProgress.dart';
 import 'package:treeperks/TPTool/TPFKManger.dart';
 import 'package:treeperks/TPTool/TPGameProgress.dart';
@@ -84,7 +86,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
       'tp_dolas_number': 27.5,
     });
     await tester.binding.setSurfaceSize(const Size(375, 812));
@@ -145,7 +147,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
     });
     var exits = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -245,6 +247,8 @@ void main() {
   testWidgets('Quiz follows live cash, red apple, and golden apple stages', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(375, 812));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
@@ -263,20 +267,43 @@ void main() {
           widget is TPImg &&
           widget.name == 'assets/image/quiz/tp_quiz_question.png',
     );
-    final tickerText = find.descendant(
-      of: find.byKey(const ValueKey('tp-quiz-page-bulletin')),
-      matching: find.byType(RichText),
+    final answerB = find.byKey(const ValueKey('tp-quiz-answer-b'));
+    final bulletin = find.byKey(const ValueKey('tp-quiz-page-bulletin'));
+    final upperLane = find.byKey(const ValueKey('tp-quiz-bulletin-lane-0'));
+    final lowerLane = find.byKey(const ValueKey('tp-quiz-bulletin-lane-1'));
+    final bulletinBounds = tester.getRect(bulletin);
+    final upperLaneBounds = tester.getRect(upperLane);
+    final lowerLaneBounds = tester.getRect(lowerLane);
+    expect(
+      bulletinBounds.top,
+      greaterThanOrEqualTo(tester.getRect(answerB).bottom),
     );
+    expect(upperLaneBounds.height, closeTo(19, .01));
+    expect(lowerLaneBounds.height, closeTo(19, .01));
+    expect(lowerLaneBounds.top - upperLaneBounds.bottom, closeTo(11, .01));
+    expect(lowerLaneBounds.bottom, closeTo(bulletinBounds.bottom, .01));
+
     void expectBulletin(String suffix, double minimum, double maximum) {
-      final copy = tester.widget<RichText>(tickerText).text.toPlainText();
-      final match = RegExp(
+      final pattern = RegExp(
         r'Player_[a-zA-Z0-9]\*{3}[a-zA-Z0-9]{2} got (\d+) right and earned '
         r'\$?([\d.]+)',
-      ).firstMatch(copy);
-      expect(match, isNotNull);
-      expect(int.parse(match!.group(1)!), inInclusiveRange(15, 50));
-      expect(double.parse(match.group(2)!), inInclusiveRange(minimum, maximum));
-      expect(copy, endsWith(suffix));
+      );
+      for (final lane in [upperLane, lowerLane]) {
+        final message = find.descendant(
+          of: lane,
+          matching: find.byType(RichText),
+        );
+        expect(message, findsOneWidget);
+        final copy = tester.widget<RichText>(message).text.toPlainText();
+        final match = pattern.firstMatch(copy);
+        expect(match, isNotNull);
+        expect(int.parse(match!.group(1)!), inInclusiveRange(15, 50));
+        expect(
+          double.parse(match.group(2)!),
+          inInclusiveRange(minimum, maximum),
+        );
+        expect(copy, endsWith(suffix));
+      }
     }
 
     expect(find.text(r'$98.50', findRichText: true), findsOneWidget);
@@ -301,62 +328,74 @@ void main() {
     expect(cashPanel, findsNothing);
   });
 
-  testWidgets(
-    'Quiz bulletins scroll right and hand off without a blank frame',
-    (tester) async {
-      final config = await TPGameProgress.load();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 310,
-                height: 21,
-                child: TPQuizPageBulletin(
-                  config: config,
-                  stage: TPHomeStage.cash,
-                  dollarBalance: 22.86,
-                  applesCollected: 0,
-                ),
+  testWidgets('Both Quiz bulletin lanes scroll right without a blank frame', (
+    tester,
+  ) async {
+    final config = await TPGameProgress.load();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 310,
+              height: TPQuizPageBulletin.height,
+              child: TPQuizPageBulletin(
+                config: config,
+                stage: TPHomeStage.cash,
+                dollarBalance: 22.86,
+                applesCollected: 0,
               ),
             ),
           ),
         ),
-      );
-      await tester.pump();
+      ),
+    );
+    await tester.pump();
 
-      final viewport = tester.getRect(
-        find.byKey(const ValueKey('tp-quiz-page-bulletin')),
-      );
-      final flights = find.byWidgetPredicate((widget) {
-        final key = widget.key;
-        return widget is Transform &&
-            key is ValueKey<String> &&
-            key.value.startsWith('tp-quiz-bulletin-flight-');
-      });
+    final lanes = [
+      for (var index = 0; index < 2; index++)
+        find.byKey(ValueKey('tp-quiz-bulletin-lane-$index')),
+    ];
+    final viewports = lanes.map(tester.getRect).toList();
+    final flights = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return widget is Transform &&
+          key is ValueKey<String> &&
+          key.value.startsWith('tp-quiz-bulletin-flight-');
+    });
 
-      Map<Key, ({Rect bounds, String message})> positions() {
-        final result = <Key, ({Rect bounds, String message})>{};
-        for (final flight in tester.widgetList<Transform>(flights)) {
-          final text = find.descendant(
-            of: find.byWidget(flight),
-            matching: find.byType(RichText),
-          );
-          result[flight.key!] = (
-            bounds: tester.getRect(find.byWidget(flight.child!)),
-            message: tester.widget<RichText>(text).text.toPlainText(),
-          );
-        }
-        return result;
+    Map<Key, ({Rect bounds, String message})> positions(Finder lane) {
+      final result = <Key, ({Rect bounds, String message})>{};
+      final laneFlights = find.descendant(of: lane, matching: flights);
+      for (final flight in tester.widgetList<Transform>(laneFlights)) {
+        final text = find.descendant(
+          of: find.byWidget(flight),
+          matching: find.byType(RichText),
+        );
+        result[flight.key!] = (
+          bounds: tester.getRect(find.byWidget(flight.child!)),
+          message: tester.widget<RichText>(text).text.toPlainText(),
+        );
       }
+      return result;
+    }
 
-      var previous = positions();
-      final seen = <Key>{};
-      final handoffs = <(Key, Key)>{};
-      var moved = false;
-      for (var frame = 0; frame < 192 && handoffs.length < 2; frame++) {
-        await tester.pump(const Duration(milliseconds: 125));
-        final current = positions();
+    final previous = lanes.map(positions).toList();
+    expect(
+      previous[0].values.first.bounds.left,
+      isNot(closeTo(previous[1].values.first.bounds.left, .01)),
+    );
+    final seen = List.generate(lanes.length, (_) => <Key>{});
+    final handoffs = List.generate(lanes.length, (_) => <(Key, Key)>{});
+    for (
+      var frame = 0;
+      frame < 192 && handoffs.any((pairs) => pairs.length < 2);
+      frame++
+    ) {
+      await tester.pump(const Duration(milliseconds: 125));
+      for (final (index, lane) in lanes.indexed) {
+        final viewport = viewports[index];
+        final current = positions(lane);
         final visible =
             current.entries
                 .where((entry) => entry.value.bounds.overlaps(viewport))
@@ -366,24 +405,23 @@ void main() {
               );
         expect(visible, isNotEmpty);
         for (final entry in visible) {
-          if (seen.add(entry.key)) {
+          if (seen[index].add(entry.key)) {
             expect(
               entry.value.message,
               matches(r'Player_[A-Za-z0-9]\*{3}[A-Za-z0-9]{2}'),
             );
           }
-          if (previous[entry.key] case final old?) {
+          if (previous[index][entry.key] case final old?) {
             expect(entry.value.message, old.message);
             expect(entry.value.bounds.width, closeTo(old.bounds.width, .01));
             if (old.bounds.overlaps(viewport)) {
               final displacement = entry.value.bounds.left - old.bounds.left;
               expect(displacement, greaterThan(0));
               expect(displacement, lessThan(viewport.width * .15));
-              moved = true;
             }
           }
         }
-        for (final entry in previous.entries) {
+        for (final entry in previous[index].entries) {
           if (!current.containsKey(entry.key) &&
               entry.value.bounds.overlaps(viewport)) {
             expect(
@@ -395,17 +433,22 @@ void main() {
         if (visible.length >= 2 &&
             visible.first.value.bounds.left < viewport.left &&
             visible.last.value.bounds.right > viewport.right) {
-          handoffs.add((visible.first.key, visible.last.key));
+          expect(
+            visible.last.value.bounds.left - visible.first.value.bounds.right,
+            closeTo(80, .01),
+          );
+          handoffs[index].add((visible.first.key, visible.last.key));
         }
-        previous = current;
+        previous[index] = current;
       }
-      expect(moved, isTrue);
-      expect(handoffs, hasLength(2));
-      expect(seen, hasLength(greaterThanOrEqualTo(3)));
+    }
+    for (final (index, pairs) in handoffs.indexed) {
+      expect(pairs, hasLength(greaterThanOrEqualTo(2)));
+      expect(seen[index], hasLength(greaterThanOrEqualTo(3)));
+    }
 
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Both payment methods offer 100 and 150 dollar withdrawals', (
     tester,
@@ -509,7 +552,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
     });
     await tester.binding.setSurfaceSize(const Size(375, 812));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -583,7 +626,7 @@ void main() {
   });
 
   testWidgets(
-    'Quiz shows one second of wrong feedback and loops the encrypted bank after rewards',
+    'Quiz pays after the ad for a wrong answer and loops the encrypted bank',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(375, 812));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -595,6 +638,11 @@ void main() {
       final bank = TPQuizQuestionBank.decode(
         Uint8List.sublistView(await rootBundle.load(TPQuizQuestionBank.asset)),
       );
+      final local = TPLocalProvider.instance;
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setDouble(local.tp_dolas_numberName, 20);
+      local.restoreDollarBalance(preferences);
+      local.restoreTreeLevel(preferences);
       const firstQuestion = 'How many months are in a year?';
       final answerA = find.byKey(const ValueKey('tp-quiz-answer-a'));
       final answerB = find.byKey(const ValueKey('tp-quiz-answer-b'));
@@ -603,6 +651,14 @@ void main() {
       final question = find.byKey(const ValueKey('tp-quiz-question'));
       final hint = find.byKey(const ValueKey('tp-quiz-answer-hint'));
       final claim = find.byKey(const ValueKey('tp-quiz-dialog-claim'));
+      final reward = find.byType(TPQuizDialog);
+      final payout = find.byType(TPEarningsAnimation);
+      final ads = TPPigAds();
+      if (!ads.skipAd) {
+        expect((await CloudX.initialize(appKey: 'test')).success, isTrue);
+        ads.preloadForLaunch('cloudx', interstitial: false);
+        await _sendRewardEvent(tester, 'Loaded');
+      }
 
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: TPQuizPage())),
@@ -612,10 +668,12 @@ void main() {
       expect(find.text(firstQuestion), findsOneWidget);
       expect(find.byType(TPQuizAnswerResult), findsNothing);
       await tester.tap(answerA);
-      await tester.pump();
-      expect(find.bySemanticsLabel('A, 10, Incorrect'), findsOneWidget);
-      expect(find.bySemanticsLabel('B, 12, Correct'), findsNothing);
-      expect(find.byType(TPQuizAnswerResult), findsOneWidget);
+      await tester.pumpAndSettle();
+      final wrongResult = tester.widget<TPQuizAnswerResult>(
+        find.byType(TPQuizAnswerResult),
+      );
+      expect(wrongResult.answer, '10');
+      expect(wrongResult.correct, isFalse);
       final correctButton = find.descendant(
         of: answerB,
         matching: find.byType(InkWell),
@@ -624,12 +682,40 @@ void main() {
       expect(tester.getSize(badgeA), const Size(34, 34));
       expect(badgeB, findsNothing);
       expect(hint, findsNothing);
-      expect(claim, findsNothing);
+      expect(claim, findsOneWidget);
+      expect(
+        find.descendant(of: reward, matching: find.byType(TPAdBadge)),
+        findsOneWidget,
+      );
+      final offer = tester.widget<TPQuizDialog>(reward).rewardAmount;
+      expect(offer, inInclusiveRange(8, 12));
+      expect(TPDiceProgress.instance.quizCorrectAnswers, 0);
+      expect(preferences.getDouble(local.tp_dolas_numberName), 20);
+      expect(payout, findsNothing);
 
-      await tester.pump(const Duration(milliseconds: 999));
+      await tester.tap(claim);
+      await tester.pump();
+      await tester.pump();
+      if (!ads.skipAd) {
+        expect(rewardAdShows, 1);
+        expect(reward, findsOneWidget);
+        expect(payout, findsNothing);
+        expect(preferences.getDouble(local.tp_dolas_numberName), 20);
+        await _sendRewardEvent(tester, 'Hidden');
+        await tester.pump();
+      }
+      expect(
+        tester.widget<TPEarningsAnimation>(payout).rewardLabel,
+        TPPaymentConfig.money(offer),
+      );
+      expect(
+        preferences.getDouble(local.tp_dolas_numberName),
+        closeTo(20 + offer, .001),
+      );
+      expect(rewardAdShows, ads.skipAd ? 0 : 1);
       expect(find.text(firstQuestion), findsOneWidget);
-      expect(find.byType(TPQuizAnswerResult), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pumpAndSettle();
+      expect(payout, findsNothing);
       expect(find.text(bank[1].prompt), findsOneWidget);
       expect(find.byType(TPQuizAnswerResult), findsNothing);
       expect(hint, findsNothing);
@@ -805,131 +891,191 @@ void main() {
     expect(preferences.getDouble('tp_dolas_number'), isNull);
   });
 
-  testWidgets('Onboarding plays a live Quiz and Dice round before completion', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(375, 812));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const TPApp());
-    await tester.pump();
-    await tester.pump(
-      TPLaunchController.countdownDuration + const Duration(milliseconds: 16),
-    );
-    await tester.pump(const Duration(milliseconds: 350));
+  testWidgets(
+    'Onboarding plays two live quiz questions and continues to Quiz',
+    (tester) async {
+      Future<void> dismissWithdrawalGuide() async {
+        await tester.pump();
+        if (find.byType(TPEventDialog).evaluate().isEmpty) return;
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+      }
 
-    State<TPMainTabPage>? liveTabs;
-    for (var step = 1; step < TPOnboardingManager.lastStep; step++) {
-      if (step == 14) {
-        await _answerThirdQuizQuestion(tester);
-        continue;
-      }
-      await _showOnboardingStep(tester, step);
-      expect(find.text('Skip', findRichText: true), findsNothing);
-      if (step == 4) {
-        await tester.pump(const Duration(milliseconds: 580));
-        expect(find.text(r'$100', findRichText: true), findsOneWidget);
-      }
-      if (step == 5) {
-        expect(find.byType(TPHomePage), findsOneWidget);
-        expect(
-          tester
-              .widget<TPMainTabPage>(find.byType(TPMainTabPage))
-              .enableExitRetention,
-          isFalse,
-        );
-        liveTabs = tester.state<State<TPMainTabPage>>(
-          find.byType(TPMainTabPage),
-        );
-      }
-      if (step == 6) {
-        final firstBonus = find.byKey(const ValueKey('tp-onboarding-next-6'));
-        await _sendRewardEvent(tester, 'Loaded');
-        await tester.tap(firstBonus);
-        await tester.pump();
-        expect(rewardAdShows, 1);
-        await _sendRewardEvent(tester, 'DisplayFailed');
-        await _sendRewardEvent(tester, 'Hidden');
-        expect(firstBonus, findsOneWidget);
-        expect(
-          (await SharedPreferences.getInstance()).getDouble('tp_dolas_number'),
-          isNull,
-        );
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(const TPApp());
+      await tester.pump();
+      await tester.pump(
+        TPLaunchController.countdownDuration + const Duration(milliseconds: 16),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
 
-        await _sendRewardEvent(tester, 'Loaded');
-        await tester.tap(firstBonus);
-        await tester.pump();
-        expect(rewardAdShows, 2);
-        await _sendRewardEvent(tester, 'Displayed');
-        await _sendRewardEvent(tester, 'Hidden');
-        await _sendRewardEvent(tester, 'Hidden');
-        expect(
-          (await SharedPreferences.getInstance()).getDouble('tp_dolas_number'),
-          22.86,
-        );
-        continue;
-      }
-      if (step == 7) {
-        await tester.tapAt(const Offset(187, 563));
-        await tester.pump();
-        continue;
-      }
-      if (step == 9) {
-        expect(find.byType(TPQuizPage), findsOneWidget);
-        await _answerGuideQuestions(tester, chooseOtherAnswer: true);
-        continue;
-      }
-      if (step == 10) {
-        final claim = find.byKey(const ValueKey('tp-quiz-dialog-claim'));
-        expect(
-          find.text(r'Current Withdrawal Progress: $22.86 / $100'),
-          findsOneWidget,
-        );
-        await tester.tap(claim.hitTestable());
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(rewardAdShows, 2);
-        final current = (await SharedPreferences.getInstance()).getDouble(
-          'tp_dolas_number',
-        );
-        expect(current, inInclusiveRange(30.86, 34.86));
-        continue;
-      }
-      if (step == 11) {
-        await tester.pump(const Duration(seconds: 4));
-        continue;
-      }
-      if (step == 13) expect(find.byType(TPHomePage), findsOneWidget);
-      if (step == 15) {
-        final preferences = await SharedPreferences.getInstance();
-        await preferences.setStringList(TPDiceProgress.storageKey, [
-          '4',
-          '2',
-          '2',
-          '2',
-          '3',
-        ]);
-        await preferences.setBool(TPDiceProgress.wheelIntroSeenKey, true);
-      }
-      final next = find.byKey(ValueKey('tp-onboarding-next-$step'));
-      expect(next.hitTestable(), findsOneWidget);
-      await tester.tap(next);
-    }
-    await _finishGuidedWheel(tester);
-    expect(tester.state(find.byType(TPMainTabPage)), same(liveTabs));
+      final skipAd = TPPigAds().skipAd;
+      State<TPMainTabPage>? liveTabs;
+      for (var step = 1; step < TPOnboardingManager.advertiserStep; step++) {
+        if (step == TPOnboardingManager.quizSettlementStep) continue;
+        await _showOnboardingStep(tester, step);
+        expect(find.text('Skip', findRichText: true), findsNothing);
+        if (step == 4) {
+          await tester.pump(const Duration(milliseconds: 580));
+          expect(find.text(r'$100', findRichText: true), findsOneWidget);
+        }
+        if (step == 5) {
+          expect(find.byType(TPHomePage), findsOneWidget);
+          expect(
+            tester
+                .widget<TPMainTabPage>(find.byType(TPMainTabPage))
+                .enableExitRetention,
+            isFalse,
+          );
+          liveTabs = tester.state<State<TPMainTabPage>>(
+            find.byType(TPMainTabPage),
+          );
+        }
+        if (step == 6) {
+          final firstBonus = find.byKey(const ValueKey('tp-onboarding-next-6'));
+          if (!skipAd) {
+            await _sendRewardEvent(tester, 'Loaded');
+            await tester.tap(firstBonus);
+            await tester.pump();
+            expect(rewardAdShows, 1);
+            await _sendRewardEvent(tester, 'DisplayFailed');
+            await _sendRewardEvent(tester, 'Hidden');
+            expect(firstBonus, findsOneWidget);
+            expect(
+              (await SharedPreferences.getInstance()).getDouble(
+                'tp_dolas_number',
+              ),
+              isNull,
+            );
+            await _sendRewardEvent(tester, 'Loaded');
+          }
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    SharedPreferences.resetStatic();
-    await tester.pumpWidget(const TPApp());
-    await tester.pump();
-    await tester.pump(
-      TPLaunchController.countdownDuration + const Duration(milliseconds: 16),
-    );
-    await tester.pump(const Duration(milliseconds: 350));
-    await tester.pump();
-    expect(find.byType(TPHomePage), findsOneWidget);
-    expect(find.byKey(const ValueKey('tp-onboarding-overlay')), findsNothing);
-    expect(find.byType(TPDiceDialog), findsNothing);
-  });
+          await tester.tap(firstBonus);
+          await tester.pump();
+          expect(rewardAdShows, skipAd ? 0 : 2);
+          if (!skipAd) {
+            await _sendRewardEvent(tester, 'Displayed');
+            await _sendRewardEvent(tester, 'Hidden');
+            await _sendRewardEvent(tester, 'Hidden');
+          }
+          expect(
+            (await SharedPreferences.getInstance()).getDouble(
+              'tp_dolas_number',
+            ),
+            22.86,
+          );
+          continue;
+        }
+        if (step == 7) {
+          await tester.tapAt(const Offset(187, 563));
+          await tester.pump();
+          continue;
+        }
+        if (step == 9) {
+          expect(find.byType(TPQuizPage), findsOneWidget);
+          await _answerGuideQuestions(tester, chooseOtherAnswer: true);
+          expect(rewardAdShows, skipAd ? 0 : 2);
+          final current = (await SharedPreferences.getInstance()).getDouble(
+            'tp_dolas_number',
+          );
+          expect(current, inInclusiveRange(38.86, 46.86));
+          expect(find.byType(TPEventDialog), findsNothing);
+          continue;
+        }
+        if (step == 11) {
+          await tester.pump(const Duration(seconds: 4));
+          continue;
+        }
+        final next = find.byKey(ValueKey('tp-onboarding-next-$step'));
+        expect(next.hitTestable(), findsOneWidget);
+        await tester.tap(next);
+      }
+      final preferences = await SharedPreferences.getInstance();
+      await _showOnboardingStep(tester, TPOnboardingManager.advertiserStep);
+      expect(TPOnboardingManager.hasCompleted(preferences), isFalse);
+      expect(find.byType(TPDiceDialog), findsNothing);
+      expect(find.byType(TPEventDialog), findsNothing);
+      await tester.tapAt(const Offset(28, 700));
+      await _showOnboardingStep(tester, TPOnboardingManager.lastStep);
+      expect(find.byKey(const ValueKey('tp-page-dice')), findsOneWidget);
+      expect(find.text('Official Notice'), findsOneWidget);
+      const notice = ValueKey('tp-onboarding-step-13');
+      expect(
+        find.descendant(
+          of: find.byKey(notice),
+          matching: find.text(
+            TPPaymentConfig.money(preferences.getDouble('tp_dolas_number')!),
+            findRichText: true,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(notice),
+          matching: find.textContaining(
+            RegExp(
+              r'Pass (?:[34],\d{3}|5,000) users and get \$100 instantly\.',
+            ),
+            findRichText: true,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(TPOnboardingManager.hasCompleted(preferences), isFalse);
+      expect(find.byType(TPDiceDialog), findsNothing);
+      expect(find.byType(TPEventDialog), findsNothing);
+
+      final earnNow = find.byKey(const ValueKey('tp-onboarding-next-13'));
+      expect(
+        find.descendant(
+          of: earnNow,
+          matching: find.text('Earn Now', findRichText: true),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(earnNow);
+      await tester.pump();
+      await dismissWithdrawalGuide();
+      expect(find.byKey(const ValueKey('tp-onboarding-overlay')), findsNothing);
+      expect(
+        preferences.getInt(TPOnboardingManager.progressKey),
+        TPOnboardingManager.completedProgress,
+      );
+      expect(find.byKey(const ValueKey('tp-page-quiz')), findsOneWidget);
+      expect(
+        tester.widget<TPQuizPage>(find.byType(TPQuizPage)).isOnboarding,
+        isFalse,
+      );
+      final questions = await _loadQuizQuestions(tester);
+      expect(
+        find.text(questions[TPOnboardingManager.quizQuestionCount].prompt),
+        findsOneWidget,
+      );
+      expect(find.byType(TPDiceDialog), findsNothing);
+      expect(TPDailyCheckIn.hasStarted(preferences), isFalse);
+      expect(tester.state(find.byType(TPMainTabPage)), same(liveTabs));
+
+      await tester.tap(find.byKey(const ValueKey('tp-tab-tree')));
+      await _claimFirstCheckIn(tester);
+      expect(find.byKey(const ValueKey('tp-page-tree')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      SharedPreferences.resetStatic();
+      await tester.pumpWidget(const TPApp());
+      await tester.pump();
+      await tester.pump(
+        TPLaunchController.countdownDuration + const Duration(milliseconds: 16),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.byType(TPHomePage), findsOneWidget);
+      expect(find.byKey(const ValueKey('tp-onboarding-overlay')), findsNothing);
+      expect(find.byType(TPDiceDialog), findsNothing);
+    },
+  );
 
   testWidgets(
     'The small-screen introduction fills the display and saves progress',
@@ -965,6 +1111,9 @@ void main() {
     SharedPreferences.setMockInitialValues({
       TPOnboardingManager.progressKey: 9,
     });
+    final preferences = await SharedPreferences.getInstance();
+    TPLocalProvider.instance.restoreDollarBalance(preferences);
+    TPLocalProvider.instance.restoreTreeLevel(preferences);
     await tester.binding.setSurfaceSize(const Size(320, 568));
     tester.view.devicePixelRatio = 1;
     const insets = FakeViewPadding(top: 24, bottom: 28);
@@ -980,28 +1129,36 @@ void main() {
     await tester.dragFrom(const Offset(160, 360), const Offset(0, -170));
     await tester.pump(const Duration(milliseconds: 350));
     await _answerGuideQuestions(tester);
-    await _showOnboardingStep(tester, 10);
+    await _showOnboardingStep(
+      tester,
+      TPOnboardingManager.quizSettlementStep + 1,
+    );
     expect(find.byType(TPHomePage), findsOneWidget);
   });
 
   testWidgets(
-    'Guided answers stay counted when Quiz restarts during feedback',
+    'Guided Quiz keeps each reward exactly once when restarted during payout',
     (tester) async {
       const quizStep = TPOnboardingManager.quizStep;
       SharedPreferences.setMockInitialValues({
         TPOnboardingManager.progressKey: quizStep,
       });
+      final initialPreferences = await SharedPreferences.getInstance();
+      TPLocalProvider.instance.restoreDollarBalance(initialPreferences);
+      TPLocalProvider.instance.restoreTreeLevel(initialPreferences);
       await tester.binding.setSurfaceSize(const Size(375, 812));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(const MaterialApp(home: TPOnboardingFlow()));
       await _showOnboardingStep(tester, quizStep);
 
       final questions = await _loadQuizQuestions(tester);
+      var expectedBalance = 0.0;
       for (
         var index = 0;
         index < TPOnboardingManager.quizQuestionCount;
         index++
       ) {
+        final preferences = await SharedPreferences.getInstance();
         final question = questions[index];
         _expectGuidedQuizProgress(tester, index);
         expect(find.text(question.prompt), findsOneWidget);
@@ -1010,19 +1167,40 @@ void main() {
           find.byKey(ValueKey('tp-quiz-answer-$incorrect')).hitTestable(),
         );
         await tester.pump();
-        _expectGuidedQuizProgress(tester, index + 1);
-        expect(find.byType(TPQuizAnswerResult), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 650));
+        final offer = tester.widget<TPQuizDialog>(find.byType(TPQuizDialog));
+        expect(offer.rewardAmount, inInclusiveRange(8, 12));
+        expect(
+          preferences.getDouble('tp_dolas_number') ?? 0,
+          closeTo(expectedBalance, .001),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('tp-quiz-dialog-claim')).hitTestable(),
+        );
+        await tester.pump();
+        await tester.pump();
+        _expectGuidedQuizProgress(tester, index);
+        expect(find.byType(TPEarningsAnimation), findsOneWidget);
+        expectedBalance += offer.rewardAmount;
+        expect(
+          preferences.getDouble('tp_dolas_number'),
+          closeTo(expectedBalance, .001),
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         SharedPreferences.resetStatic();
         await tester.pumpWidget(const MaterialApp(home: TPOnboardingFlow()));
         final nextStep = index + 1 == TPOnboardingManager.quizQuestionCount
-            ? TPOnboardingManager.quizSettlementStep
+            ? TPOnboardingManager.quizSettlementStep + 1
             : quizStep;
         await _showOnboardingStep(tester, nextStep);
 
         final restored = TPDiceProgress();
         await restored.load();
+        expect(
+          (await SharedPreferences.getInstance()).getDouble('tp_dolas_number'),
+          closeTo(expectedBalance, .001),
+        );
         expect(restored.quizCorrectAnswers, index + 1);
         expect(restored.throwsLeft, TPDiceProgress.initialThrows);
         restored.dispose();
@@ -1110,20 +1288,64 @@ void main() {
     expect(tester.getRect(right).right, closeTo(size.width, .1));
   });
 
-  testWidgets(
-    'The first wheel prompt automatically advances after five seconds',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({
-        TPOnboardingManager.progressKey: TPOnboardingManager.lastStep,
-        TPDiceProgress.storageKey: ['4', '2', '2', '2', '3'],
-        TPDiceProgress.wheelIntroSeenKey: true,
-      });
-      await tester.binding.setSurfaceSize(const Size(375, 812));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const MaterialApp(home: TPOnboardingFlow()));
-      await _finishGuidedWheel(tester, automatic: true);
-    },
-  );
+  for (final automatic in [true, false]) {
+    testWidgets(
+      automatic
+          ? 'Step 12 opens Official Notice automatically after two seconds'
+          : 'Step 12 opens Official Notice on a tap outside the banner',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          TPOnboardingManager.progressKey: TPOnboardingManager.advertiserStep,
+        });
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        _disableAnimations(tester);
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: TPOnboardingFlow(repeatAfterCompletion: false),
+          ),
+        );
+        await tester.pump();
+
+        final preferences = await SharedPreferences.getInstance();
+        final step = find.byKey(const ValueKey('tp-onboarding-step-12'));
+        final notice = find.byKey(const ValueKey('tp-onboarding-step-13'));
+        expect(step, findsOneWidget);
+        expect(notice, findsNothing);
+        expect(TPOnboardingManager.hasCompleted(preferences), isFalse);
+        expect(find.byType(TPDiceDialog), findsNothing);
+        if (automatic) {
+          await tester.pump(const Duration(milliseconds: 1999));
+          expect(step, findsOneWidget);
+          expect(notice, findsNothing);
+          expect(find.byType(TPDiceDialog), findsNothing);
+          await tester.pump(const Duration(milliseconds: 1));
+        } else {
+          await tester.tapAt(const Offset(28, 700));
+        }
+        await tester.pump();
+        expect(step, findsNothing);
+        expect(notice, findsOneWidget);
+        expect(find.byKey(const ValueKey('tp-page-dice')), findsOneWidget);
+        expect(
+          preferences.getInt(TPOnboardingManager.progressKey),
+          TPOnboardingManager.lastStep,
+        );
+        await tester.pump(const Duration(seconds: 2));
+        expect(notice, findsOneWidget);
+        expect(TPOnboardingManager.hasCompleted(preferences), isFalse);
+        expect(find.byType(TPDiceDialog), findsNothing);
+        expect(find.byType(TPEventDialog), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('tp-onboarding-next-13')));
+        await tester.pump();
+        expect(notice, findsNothing);
+        expect(TPOnboardingManager.hasCompleted(preferences), isTrue);
+        expect(find.byKey(const ValueKey('tp-page-quiz')), findsOneWidget);
+        expect(find.byType(TPDiceDialog), findsNothing);
+      },
+    );
+  }
 
   testWidgets('Step 05 shows the coach and scrolls both bulletins', (
     tester,
@@ -1283,14 +1505,14 @@ void main() {
     }
   });
 
-  testWidgets('Home cash bubbles work during the final onboarding step', (
+  testWidgets('Home cash bubbles work after migrating the old final step', (
     tester,
   ) async {
     const initialBalance = 87.57;
     final balanceKey = TPLocalProvider.instance.tp_dolas_numberName;
     const deadlineKey = TPHomeProgress.timedBubbleReadyKey;
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep,
+      TPOnboardingManager.progressKey: 16,
       balanceKey: initialBalance,
     });
     final preferences = await SharedPreferences.getInstance();
@@ -1302,11 +1524,9 @@ void main() {
       TPLaunchController.countdownDuration + const Duration(milliseconds: 16),
     );
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.byType(TPDicePage), findsOneWidget);
-    expect(preferences.getInt(deadlineKey), isNull);
-
-    await tester.tap(find.byKey(const ValueKey('tp-tab-tree')));
-    await tester.pump();
+    expect(find.byKey(const ValueKey('tp-page-tree')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tp-onboarding-overlay')), findsNothing);
+    await _claimFirstCheckIn(tester);
     await tester.pump(const Duration(seconds: 3));
     Finder bubble(int order) => find.byKey(ValueKey('tp-home-bubble-$order'));
     Finder action(int order) =>
@@ -1320,6 +1540,7 @@ void main() {
     );
     expect(action(4), findsNothing);
 
+    final skipAd = TPPigAds().skipAd;
     var expectedBalance = initialBalance;
     for (final (index, order) in [2, 5].indexed) {
       final amount = find.descendant(
@@ -1329,13 +1550,18 @@ void main() {
         ),
       );
       final offer = tester.widget<TPText>(amount).text;
-      await _sendRewardEvent(tester, 'Loaded');
+      if (!skipAd) await _sendRewardEvent(tester, 'Loaded');
       await tester.tap(action(order).hitTestable());
       await tester.pump();
-      expect(rewardAdShows, index + 1);
-      expect(preferences.getDouble(balanceKey), closeTo(expectedBalance, .001));
-
-      await _sendRewardEvent(tester, 'Hidden');
+      expect(rewardAdShows, skipAd ? 0 : index + 1);
+      if (!skipAd) {
+        expect(
+          preferences.getDouble(balanceKey),
+          closeTo(expectedBalance, .001),
+        );
+        await _sendRewardEvent(tester, 'Hidden');
+      }
+      await tester.pump();
       final earnings = find.byType(TPEarningsAnimation);
       expect(tester.widget<TPEarningsAnimation>(earnings).rewardLabel, offer);
       expectedBalance += double.parse(offer.substring(1));
@@ -1347,7 +1573,7 @@ void main() {
     expect(preferences.getInt(deadlineKey), deadline.millisecondsSinceEpoch);
     expect(
       preferences.getInt(TPOnboardingManager.progressKey),
-      TPOnboardingManager.lastStep,
+      TPOnboardingManager.completedProgress,
     );
   });
 
@@ -1355,7 +1581,7 @@ void main() {
     const initialBalance = 50.0;
     final balanceKey = TPLocalProvider.instance.tp_dolas_numberName;
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
       balanceKey: initialBalance,
       'tp_ad_daily_impressions': [
         DateUtils.dateOnly(DateTime.now()).toIso8601String(),
@@ -1403,7 +1629,7 @@ void main() {
       final local = TPLocalProvider.instance;
       final deadline = DateTime.now().add(const Duration(minutes: 30));
       SharedPreferences.setMockInitialValues({
-        TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+        TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
         local.tp_dolas_numberName: initialBalance,
         TPHomeProgress.timedBubbleReadyKey: deadline.millisecondsSinceEpoch,
       });
@@ -1530,13 +1756,13 @@ void main() {
     },
   );
 
-  testWidgets('Capped red apple bubbles use one rewarded dialog per claim', (
+  testWidgets('Capped red apple bubbles animate after each rewarded ad', (
     tester,
   ) async {
     final local = TPLocalProvider.instance;
     const cap = TPHomeProgress.redAppleGoal;
     SharedPreferences.setMockInitialValues({
-      TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+      TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
       local.tp_dolas_numberName: 99.0,
       local.tp_pig_levelName: 1,
       local.tp_pig_level_indexName: cap.toDouble(),
@@ -1556,6 +1782,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
 
     final reward = find.byType(TPAppleRewardDialog);
+    final earnings = find.byType(TPEarningsAnimation);
     final button = find.descendant(
       of: reward,
       matching: find.widgetWithText(TPDialogButton, 'Continue'),
@@ -1578,10 +1805,29 @@ void main() {
       await tester.pump();
       expect(rewardAdShows, index + 1);
       expect(reward, findsOneWidget);
+      expect(earnings, findsNothing);
       await _sendRewardEvent(tester, 'Hidden');
       await tester.pump();
       expect(reward, findsNothing);
+      final animation = tester.widget<TPEarningsAnimation>(earnings);
+      expect(animation.appleAsset, TPHomeProgress.appleAsset(popup.stage));
+      expect(animation.balanceBounds, isNotNull);
+      expect(
+        animation.rewardLabel,
+        TPHomeProgress.rewardLabel(popup.stage, popup.amount),
+      );
+      expect(
+        find.descendant(
+          of: earnings,
+          matching: find.text('10 / 10', findRichText: true),
+        ),
+        findsOneWidget,
+      );
       expect(preferences.getDouble(local.tp_pig_level_indexName), cap);
+      await tester.pump(const Duration(milliseconds: 1700));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(earnings, findsNothing);
+      expect(rewardAdShows, index + 1);
       expect(local.tp_pig_level_index, cap);
     }
   });
@@ -1592,7 +1838,7 @@ void main() {
       const initialBalance = 99.75;
       final local = TPLocalProvider.instance;
       SharedPreferences.setMockInitialValues({
-        TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+        TPOnboardingManager.progressKey: TPOnboardingManager.completedProgress,
         local.tp_dolas_numberName: initialBalance,
         local.tp_pig_levelName: 1,
         local.tp_pig_level_indexName: 4.0,
@@ -1809,7 +2055,7 @@ void main() {
     }
   });
 
-  testWidgets('Home collects four birds before the chest awards cash', (
+  testWidgets('Home collects three birds before the chest awards cash', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({'tp_dolas_number': 75.0});
@@ -1833,7 +2079,7 @@ void main() {
       'Collect $percentage% Golden Bird to claim your reward',
       findRichText: true,
     );
-    Finder count(int birds) => find.text('$birds/4', findRichText: true);
+    Finder count(int birds) => find.text('$birds/3', findRichText: true);
     expect(tester.getSize(balanceFill).width, 0);
     expect(bird, findsNothing);
     expect(find.text('0%'), findsWidgets);
@@ -1899,23 +2145,23 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(bird, findsNothing);
     expect(hint, findsNothing);
-    expect(caption(25), findsOneWidget);
-    final richCaption = tester.widget<RichText>(caption(25)).text;
+    expect(caption(33), findsOneWidget);
+    final richCaption = tester.widget<RichText>(caption(33)).text;
     final textRuns = <TextSpan>[];
     richCaption.visitChildren((span) {
       if (span is TextSpan) textRuns.add(span);
       return true;
     });
     expect(
-      textRuns.singleWhere((span) => span.text == '25%').style?.color,
+      textRuns.singleWhere((span) => span.text == '33%').style?.color,
       const Color(0xFF129272),
     );
     expect(count(1), findsOneWidget);
     expect(preferences.getInt(TPHomeProgress.birdsCollectedKey), 1);
     await tester.pump(const Duration(milliseconds: 200));
-    expect(tester.getSize(fill).width, allOf(isPositive, lessThan(209 / 4)));
+    expect(tester.getSize(fill).width, allOf(isPositive, lessThan(209 / 3)));
     await tester.pump(const Duration(milliseconds: 240));
-    expect(tester.getSize(fill).width, closeTo(209 / 4, 0.1));
+    expect(tester.getSize(fill).width, closeTo(209 / 3, 0.1));
 
     await tester.pump(
       const Duration(seconds: 120) - const Duration(milliseconds: 441),
@@ -1923,7 +2169,7 @@ void main() {
     expect(bird, findsNothing);
     await tester.pump(const Duration(milliseconds: 1));
     expect(sprite, findsOneWidget);
-    for (var collected = 2; collected <= 4; collected++) {
+    for (final (collected, percentage) in [(2, 67), (3, 100)]) {
       if (collected > 2) await tester.pump(const Duration(seconds: 120));
       await tester.pump(const Duration(milliseconds: 1500));
       expect(guide, findsNothing);
@@ -1931,7 +2177,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(count(collected), findsOneWidget);
-      expect(caption(collected * 25), findsOneWidget);
+      expect(caption(percentage), findsOneWidget);
+      expect(preferences.getInt(TPHomeProgress.birdsCollectedKey), collected);
+      expect(
+        chest.hitTestable(),
+        collected == 3 ? findsOneWidget : findsNothing,
+      );
       expect(preferences.getDouble('tp_dolas_number'), 75.0);
       expect(find.byType(TPEarningsAnimation), findsNothing);
     }
@@ -1949,8 +2200,14 @@ void main() {
     await tester.tap(chest);
     await tester.pump();
     expect(preferences.getInt(TPHomeProgress.birdsCollectedKey), 0);
-    expect(preferences.getDouble('tp_dolas_number'), inInclusiveRange(80, 83));
-    expect(find.byType(TPEarningsAnimation), findsOneWidget);
+    final balance = preferences.getDouble('tp_dolas_number')!;
+    expect(balance, inInclusiveRange(80, 83));
+    final reward = tester.widget<TPEarningsAnimation>(
+      find.byType(TPEarningsAnimation),
+    );
+    expect(reward.rewardLabel, TPPaymentConfig.money(balance - 75));
+    expect(reward.appleAsset, isNull);
+    expect(find.byType(TPAppleRewardDialog), findsNothing);
     expect(rewardAdShows, 0);
     await tester.pump(const Duration(milliseconds: 1900));
     expect(count(0), findsOneWidget);
@@ -1965,18 +2222,18 @@ void main() {
     expect(guide, findsNothing);
   });
 
-  for (final (level, startingApples, minimum, maximum, sprite) in [
-    (1, 0.0, 3.0, 3.0, 'red_apple'),
-    (2, 0.0, 1.0, 1.0, 'gold_apple'),
-    (1, 10.0, .10, .20, 'red_apple'),
-    (2, 5.0, .05, .10, 'gold_apple'),
+  for (final (savedBirds, level, startingApples, minimum, maximum, sprite) in [
+    (4, 1, 0.0, 3.0, 3.0, 'red_apple'),
+    (4, 2, 0.0, 1.0, 1.0, 'gold_apple'),
+    (3, 1, 10.0, .10, .20, 'red_apple'),
+    (3, 2, 5.0, .05, .10, 'gold_apple'),
   ]) {
     testWidgets(
-      'A restored full bird chest awards $sprite directly with $startingApples apples',
+      'A chest restored from $savedBirds birds animates $sprite with $startingApples apples',
       (tester) async {
         final local = TPLocalProvider.instance;
         SharedPreferences.setMockInitialValues({
-          TPHomeProgress.birdsCollectedKey: 4,
+          TPHomeProgress.birdsCollectedKey: savedBirds,
           local.tp_dolas_numberName: 99.0,
           local.tp_pig_levelName: level,
           local.tp_pig_level_indexName: startingApples,
@@ -1989,20 +2246,16 @@ void main() {
         await tester.pump(const Duration(seconds: 2));
 
         final chest = find.byKey(const ValueKey('tp-home-bird-chest'));
+        expect(find.text('3/3', findRichText: true), findsOneWidget);
+        expect(chest.hitTestable(), findsOneWidget);
         await tester.tap(chest);
         await tester.pump();
-        final earnings = find.byType(TPAppleRewardDialog);
-        final reward = tester.widget<TPAppleRewardDialog>(earnings);
-        expect(
-          reward.stage,
-          level == 1 ? TPHomeStage.redApple : TPHomeStage.goldApple,
-        );
-        final prize = reward.amount;
+        final earnings = find.byType(TPEarningsAnimation);
+        final reward = tester.widget<TPEarningsAnimation>(earnings);
+        expect(reward.appleAsset, 'assets/image/dialog/event/$sprite.png');
+        final prize = double.parse(reward.rewardLabel);
         expect(prize, inInclusiveRange(minimum, maximum));
-        expect(reward.collected, startingApples == 0 ? prize : startingApples);
-        final atRedCap =
-            level == 1 && startingApples == TPHomeProgress.redAppleGoal;
-        expect(reward.requiresAd, atRedCap);
+        expect(find.byType(TPAppleRewardDialog), findsNothing);
         expect(preferences.getDouble(local.tp_dolas_numberName), 99.0);
         expect(
           preferences.getDouble(local.tp_pig_level_indexName),
@@ -2011,19 +2264,13 @@ void main() {
         expect(preferences.getInt(TPHomeProgress.birdsCollectedKey), 0);
         expect(rewardAdShows, 0);
 
-        await tester.pump(const Duration(milliseconds: 800));
-        await tester.tap(
-          find.descendant(
-            of: earnings,
-            matching: atRedCap
-                ? find.byType(TPDialogCloseButton)
-                : find.text('Continue', findRichText: true),
-          ),
-        );
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1700));
         await tester.pump(const Duration(milliseconds: 220));
         expect(earnings, findsNothing);
+        expect(find.byType(TPAppleRewardDialog), findsNothing);
+        expect(rewardAdShows, 0);
         expect(chest.hitTestable(), findsNothing);
+        expect(find.text('0/3', findRichText: true), findsOneWidget);
         expect(preferences.getInt(TPHomeProgress.birdsCollectedKey), 0);
       },
     );
@@ -2088,7 +2335,8 @@ void main() {
       'Launch and home controls fit at ${size.width}×${size.height}',
       (tester) async {
         SharedPreferences.setMockInitialValues({
-          TPOnboardingManager.progressKey: TPOnboardingManager.lastStep + 1,
+          TPOnboardingManager.progressKey:
+              TPOnboardingManager.completedProgress,
         });
         await tester.binding.setSurfaceSize(size);
         tester.view.devicePixelRatio = 1;
@@ -2166,80 +2414,8 @@ void _disableAnimations(WidgetTester tester) {
   addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
 }
 
-Future<void> _answerThirdQuizQuestion(WidgetTester tester) async {
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 370));
-  final questions = await _loadQuizQuestions(tester);
-  final question = questions[TPOnboardingManager.quizQuestionCount];
-  expect(find.byType(TPQuizPage), findsOneWidget);
-  expect(find.text(question.prompt), findsOneWidget);
-  expect(TPDiceProgress.instance.quizCorrectAnswers, 2);
-  expect(TPDiceProgress.instance.throwsLeft, 3);
-
-  final answer = question.correctIndex == 0 ? 'a' : 'b';
-  await tester.tap(
-    find.byKey(ValueKey('tp-quiz-answer-$answer')).hitTestable(),
-  );
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 600));
-  final claim = find.byKey(const ValueKey('tp-quiz-dialog-claim'));
-  expect(claim.hitTestable(), findsOneWidget);
-  expect(TPDiceProgress.instance.quizCorrectAnswers, 3);
-  expect(TPDiceProgress.instance.throwsLeft, 4);
-  await tester.tap(claim);
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 350));
-}
-
-Future<void> _finishGuidedWheel(
-  WidgetTester tester, {
-  bool automatic = false,
-}) async {
-  _disableAnimations(tester);
-  const step = TPOnboardingManager.lastStep;
-  final guide = find.byKey(const ValueKey('tp-onboarding-step-$step'));
-  final preferences = await SharedPreferences.getInstance();
-  await tester.pump();
-  expect(find.byType(TPDicePage), findsOneWidget);
-  expect(guide, findsNothing);
-  expect(preferences.getInt(TPOnboardingManager.progressKey), step);
-  expect(TPDiceProgress.instance.wheelSymbols, 2);
-
-  final throwButton = find.byKey(const ValueKey('tp-dice-throw'));
-  await tester.pump(const Duration(milliseconds: 100));
-  expect(tester.widget<InkWell>(throwButton).onTap, isNotNull);
-  await tester.tap(throwButton.hitTestable());
-  await tester.pump();
-  await tester.pump();
-  expect(TPDiceProgress.instance.wheelSymbols, 3);
-  expect(TPDiceProgress.instance.throwsLeft, 3);
-  expect(guide, findsOneWidget);
-  expect(find.byType(TPEarningsAnimation), findsNothing);
-  expect(preferences.getInt(TPOnboardingManager.progressKey), step);
-
-  if (automatic) {
-    await tester.pump(const Duration(milliseconds: 4999));
-    expect(guide, findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 1));
-  } else {
-    final next = find.byKey(const ValueKey('tp-onboarding-next-$step'));
-    expect(next.hitTestable(), findsOneWidget);
-    await tester.tap(next);
-  }
-  await tester.pump();
-  await tester.pump();
-  expect(guide, findsNothing);
-  expect(find.byType(TPEarningsAnimation), findsOneWidget);
-  expect(TPDiceProgress.instance.wheelSymbols, 0);
-  expect(preferences.getInt(TPOnboardingManager.progressKey), step + 1);
-  await tester.pump(const Duration(seconds: 2));
-  await tester.pump();
-  expect(find.byKey(const ValueKey('tp-onboarding-overlay')), findsNothing);
-  await _claimFirstCheckIn(tester);
-  expect(find.byType(TPDicePage), findsOneWidget);
-}
-
 Future<void> _claimFirstCheckIn(WidgetTester tester) async {
+  await tester.pump();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 600));
   final claim = find.text('Claim');
@@ -2249,10 +2425,8 @@ Future<void> _claimFirstCheckIn(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 300));
   expect(find.byType(TPDiceDialog), findsNothing);
   expect(
-    (await SharedPreferences.getInstance()).getString(
-      'tp_daily_check_in_day_one_date',
-    ),
-    isNotNull,
+    TPDailyCheckIn.hasStarted(await SharedPreferences.getInstance()),
+    isTrue,
   );
 }
 
@@ -2293,6 +2467,10 @@ Future<void> _answerGuideQuestions(
 }) async {
   final questions = await _loadQuizQuestions(tester);
   final guidedQuestions = questions.take(TPOnboardingManager.quizQuestionCount);
+  final preferences = await SharedPreferences.getInstance();
+  final dialog = find.byType(TPQuizDialog);
+  final claim = find.byKey(const ValueKey('tp-quiz-dialog-claim'));
+  final earnings = find.byType(TPEarningsAnimation);
   Finder answer(int index) =>
       find.byKey(ValueKey('tp-quiz-answer-${index == 0 ? 'a' : 'b'}'));
 
@@ -2302,17 +2480,43 @@ Future<void> _answerGuideQuestions(
     final index = chooseOtherAnswer
         ? 1 - question.correctIndex
         : question.correctIndex;
+    final balanceBeforeAnswer = preferences.getDouble('tp_dolas_number') ?? 0;
     await tester.tap(answer(index).hitTestable());
     await tester.pump();
-    final label = index == 0 ? 'A' : 'B';
-    expect(
-      find.bySemanticsLabel('$label, ${question.options[index]}, Correct'),
-      findsOneWidget,
+    await tester.pump(const Duration(milliseconds: 650));
+    final feedback = tester.widget<TPQuizAnswerResult>(
+      find.byType(TPQuizAnswerResult),
     );
-    expect(find.byType(TPQuizAnswerResult), findsOneWidget);
-    _expectGuidedQuizProgress(tester, answered + 1);
-    await tester.pump(const Duration(milliseconds: 1500));
+    expect(feedback.answer, question.options[index]);
+    expect(feedback.correct, isTrue);
+    expect(claim.hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.byType(TPAdBadge)),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('tp-quiz-reward-close')), findsNothing);
+    final amount = tester.widget<TPQuizDialog>(dialog).rewardAmount;
+    expect(amount, inInclusiveRange(8, 12));
+    expect(preferences.getDouble('tp_dolas_number') ?? 0, balanceBeforeAnswer);
+    _expectGuidedQuizProgress(tester, answered);
+
+    await tester.tap(claim);
     await tester.pump();
+    await tester.pump();
+    expect(
+      tester.widget<TPEarningsAnimation>(earnings).rewardLabel,
+      TPPaymentConfig.money(amount),
+    );
+    expect(
+      preferences.getDouble('tp_dolas_number'),
+      closeTo(balanceBeforeAnswer + amount, .001),
+    );
+    expect(find.text(question.prompt), findsOneWidget);
+    _expectGuidedQuizProgress(tester, answered);
+    await tester.pump(const Duration(milliseconds: 1700));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(earnings, findsNothing);
+    expect(TPDiceProgress.instance.quizCorrectAnswers, answered + 1);
   }
 }
 

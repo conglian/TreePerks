@@ -142,8 +142,14 @@ void main() {
       expect(loadedUnit, isNull);
       expect(placements, isEmpty);
 
-      final completed = TPOnboardingManager.lastStep + 1;
-      await openApp(completed);
+      await openApp(TPOnboardingManager.lastStep);
+      await tester.pump(countdown + endingFrame);
+      await tester.pump(transition);
+      expect(overlay, findsOneWidget);
+      expect(loadedUnit, isNull);
+      expect(placements, isEmpty);
+
+      await openApp(16);
       await tester.pump(countdown + endingFrame);
       await tester.pump(transition);
       await tester.pump();
@@ -153,7 +159,7 @@ void main() {
       expect(placements, isEmpty);
       expect(find.byType(TPAccountDialog), findsNothing);
 
-      await openApp(completed);
+      await openApp(TPOnboardingManager.completedProgress);
       isReady = true;
       await sendAdEvent('OnInterstitialLoadedEvent');
       await tester.pump(countdown - const Duration(milliseconds: 1));
@@ -172,7 +178,7 @@ void main() {
       expect(overlay, findsNothing);
       expect(find.byType(TPAccountDialog), findsNothing);
 
-      await openApp(completed);
+      await openApp(TPOnboardingManager.completedProgress);
       await tester.pump(countdown - const Duration(milliseconds: 1));
       await sendTopOnEvent('interstitialAdDidFinishLoading');
       await tester.pump(endingFrame);

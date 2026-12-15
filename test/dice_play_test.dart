@@ -245,6 +245,7 @@ void main() {
 
     await _openDice(tester, random: _RollTwo());
     final offer = find.byType(TPAppleRewardDialog);
+    final earnings = find.byType(TPEarningsAnimation);
     final board = find.byType(TPDiceBoard);
     for (final (tile, priorCount) in [(2, 9.95), (4, 10.0)]) {
       await sendRewardedEvent('Loaded');
@@ -263,15 +264,32 @@ void main() {
           matching: find.text('Continue', findRichText: true),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
       if (!ads.skipAd) {
+        await tester.pumpAndSettle();
         expect(shown, tile ~/ 2);
         expect(offer, findsOneWidget);
+        expect(earnings, findsNothing);
         expect(preferences.getDouble(local.tp_pig_level_indexName), priorCount);
         await sendRewardedEvent('Hidden');
+      }
+      await tester.pump();
+      expect(offer, findsNothing);
+      if (priorCount == TPHomeProgress.redAppleGoal) {
+        final animation = tester.widget<TPEarningsAnimation>(earnings);
+        expect(animation.appleAsset, TPHomeProgress.appleAsset(popup.stage));
+        expect(animation.rewardLabel, label);
+        expect(
+          find.descendant(
+            of: earnings,
+            matching: find.text('10 / 10', findRichText: true),
+          ),
+          findsOneWidget,
+        );
+        await tester.pump(const Duration(milliseconds: 1700));
         await tester.pumpAndSettle();
       }
-      expect(offer, findsNothing);
+      expect(earnings, findsNothing);
       expect(_throwButton.hitTestable(), findsOneWidget);
       expect(tester.widget<TPDiceBoard>(board).highlight, tile);
       expect(preferences.getDouble(local.tp_pig_level_indexName), 10);

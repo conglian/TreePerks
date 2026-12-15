@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../TPTool/TPDailyCheckIn.dart';
 import '../TPTool/TPDiceProgress.dart';
 import '../TPTool/TPGameProgress.dart';
+import '../TPTool/TPHomeProgress.dart';
 import '../TPTool/TPLocalProvider.dart';
 import '../TPTool/TPLogger.dart';
 
@@ -19,9 +20,13 @@ class TPOnboardingManager extends ChangeNotifier {
   static const quizQuestionCount = 2;
   static const firstRewardEstimateDuration = Duration(hours: 24);
   static const _firstAdSkipThreshold = 2;
-  static const lastStep = 16;
+  static const advertiserStep = 12;
+  static const lastStep = 13;
+  // 保留旧版的完成存档值。旧第 14–16 步也已经关闭解锁通知。
+  static const completedProgress = 17;
   static const progressKey = 'tp_onboarding_step';
   static const _quizAnswersKey = 'tp_onboarding_quiz_answered';
+  static const _quizRewardedAnswersKey = 'tp_onboarding_quiz_rewarded_answers';
   static const _quizPrizeKey = 'tp_onboarding_quiz_prize';
   static const _quizCreditKey = 'tp_onboarding_quiz_credit';
   static const _firstAdCreditKey = 'tp_onboarding_first_ad_credit';
@@ -34,11 +39,12 @@ class TPOnboardingManager extends ChangeNotifier {
   static const _unlockPlayerCountKey = 'tp_onboarding_unlock_player_count';
   static const _firstCheckInPendingKey = 'tp_onboarding_first_check_in_pending';
   static const _firstCheckInClaimedOnKey = 'tp_daily_check_in_day_one_date';
-  static const _finished = lastStep + 1;
 
   /// 读取已保存的新手流程完成状态，供启动页判断是否可以播放广告。
-  static bool hasCompleted(SharedPreferences preferences) =>
-      preferences.getInt(progressKey) == _finished;
+  static bool hasCompleted(SharedPreferences preferences) {
+    final saved = preferences.getInt(progressKey);
+    return saved != null && saved > lastStep && saved <= completedProgress;
+  }
 
   final bool repeatAfterCompletion;
   int? _position;
@@ -55,7 +61,7 @@ class TPOnboardingManager extends ChangeNotifier {
   bool _disposed = false;
 
   int? get currentStep => isCompleted ? null : _position;
-  bool get isCompleted => _position == _finished;
+  bool get isCompleted => _position == completedProgress;
   int get quizQuestionIndex => _quizAnswers;
   int get firstAdFailures => _firstAdFailures;
   bool get canSkipFirstAd =>
@@ -70,7 +76,7 @@ class TPOnboardingManager extends ChangeNotifier {
       final preferences = await SharedPreferences.getInstance();
       TPLocalProvider.instance.restorePaymentSelection(preferences);
       final saved = preferences.getInt(progressKey);
-      if (saved != null && saved >= firstStep && saved <= _finished) {
+      if (saved != null && saved >= firstStep && saved <= completedProgress) {
         position = saved;
       }
       _firstAdFailures = max(0, preferences.getInt(_firstAdFailuresKey) ?? 0);
@@ -89,20 +95,27 @@ class TPOnboardingManager extends ChangeNotifier {
           preferences.containsKey(_firstAdCreditKey)) {
         await preferences.remove(_firstAdCreditKey);
       }
-      if (position >= quizStep && position <= lastStep) {
-        final answered = position == quizStep
-            ? (preferences.getInt(_quizAnswersKey) ?? 0).clamp(
-                0,
-                quizQuestionCount,
-              )
-            : quizQuestionCount;
+      if (position >= quizStep && position < completedProgress) {
+        if (position == quizStep) {
+          await TPHomeProgress.restorePendingClaim(preferences);
+        }
+        final rewarded = preferences.getInt(_quizRewardedAnswersKey);
+        final answered =
+            (position == quizStep
+                    ? rewarded ?? preferences.getInt(_quizAnswersKey) ?? 0
+                    : quizQuestionCount)
+                .clamp(0, quizQuestionCount);
         _quizAnswers = answered.clamp(0, quizQuestionCount - 1);
         await TPDiceProgress.instance.syncOnboardingQuizAnswers(answered);
         if (position == quizStep && answered == quizQuestionCount) {
-          quizPrize = await _loadQuizPrize(preferences);
-          if (await preferences.setInt(progressKey, quizSettlementStep)) {
-            position = quizSettlementStep;
+          // 逐题奖励已到账时，跳过旧版的汇总奖励步骤。
+          final next = rewarded == null
+              ? quizSettlementStep
+              : quizSettlementStep + 1;
+          if (next == quizSettlementStep) {
+            quizPrize = await _loadQuizPrize(preferences);
           }
+          if (await preferences.setInt(progressKey, next)) position = next;
         }
       }
       if (position == _firstRewardStep) {
@@ -122,12 +135,10 @@ class TPOnboardingManager extends ChangeNotifier {
           preferences.containsKey(_quizCreditKey)) {
         await preferences.remove(_quizCreditKey);
       }
-      if (position <= lastStep) {
-        final savedPlayerCount = preferences.getInt(_unlockPlayerCountKey);
-        unlockPlayerCount = savedPlayerCount ?? 3000 + Random().nextInt(2001);
-        if (savedPlayerCount == null) {
-          await preferences.setInt(_unlockPlayerCountKey, unlockPlayerCount);
-        }
+      if (position == lastStep) await _loadNoticePlayerCount(preferences);
+      if (position > lastStep && position < completedProgress) {
+        await _saveCompletion(preferences);
+        position = completedProgress;
       }
       _firstCheckInPending =
           preferences.getBool(_firstCheckInPendingKey) == true &&
@@ -141,7 +152,7 @@ class TPOnboardingManager extends ChangeNotifier {
     }
 
     if (_disposed) return;
-    _position = position == _finished && repeatAfterCompletion
+    _position = position == completedProgress && repeatAfterCompletion
         ? firstStep
         : position;
     notifyListeners();
@@ -171,7 +182,60 @@ class TPOnboardingManager extends ChangeNotifier {
 
   Future<bool> skipFirstAd() => _advance(firstAdStep, skippingFirstAd: true);
 
-  /// 新手题任选答案都计入答题进度，播完答对反馈再进入下一题或结算。
+  /// 逐题结算奖励并保存进度，发奖动画结束后进入下一题或下一步。
+  Future<void> claimGuidedQuizAnswer(
+    TPHomeStage stage,
+    double prize,
+    Future<void> Function(double amount) showPayout,
+  ) async {
+    if (_disposed || _advancing || currentStep != quizStep) return;
+    final answered = _quizAnswers + 1;
+    _advancing = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await TPHomeProgress.restorePendingClaim(preferences);
+      if (_disposed) return;
+      final rewarded = preferences.getInt(_quizRewardedAnswersKey) ?? 0;
+      if (rewarded < answered) {
+        final local = TPLocalProvider.instance;
+        local.restoreDollarBalance(preferences);
+        local.restoreTreeLevel(preferences);
+        final reward = await TPHomeProgress.settleReward(
+          stage,
+          prize,
+          onboardingQuizRecord: MapEntry(_quizRewardedAnswersKey, answered),
+        );
+        if (reward == null || _disposed) return;
+        await showPayout(reward.displayAmount);
+      }
+      if (_disposed) return;
+      await TPDiceProgress.instance.syncOnboardingQuizAnswers(answered);
+      if (answered == quizQuestionCount &&
+          !await preferences.setInt(progressKey, quizSettlementStep + 1)) {
+        ASLogger.instance.warning(
+          'Unable to advance after guided Quiz rewards',
+        );
+        return;
+      }
+      if (_disposed) return;
+      if (answered < quizQuestionCount) {
+        _quizAnswers = answered;
+      } else {
+        _position = quizSettlementStep + 1;
+      }
+      notifyListeners();
+    } catch (error, stackTrace) {
+      ASLogger.instance.error(
+        'Unable to claim the guided Quiz reward',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      _advancing = false;
+    }
+  }
+
+  /// 记录旧版新手答题进度，供已有汇总奖励存档恢复。
   Future<void> recordQuizAnswer({Future<void>? feedback}) async {
     if (_disposed || _advancing || currentStep != quizStep) return;
     final answered = _quizAnswers + 1;
@@ -245,7 +309,7 @@ class TPOnboardingManager extends ChangeNotifier {
   }) async {
     if (_disposed || _advancing || currentStep != step) return false;
     _advancing = true;
-    final next = step + 1;
+    final next = step == lastStep ? completedProgress : step + 1;
 
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -275,17 +339,10 @@ class TPOnboardingManager extends ChangeNotifier {
       if (next == _firstRewardStep) {
         firstRewardDeadline = await _loadFirstRewardDeadline(preferences);
       }
-      if (step == lastStep) {
-        _firstCheckInPending = !TPDailyCheckIn.hasStarted(preferences);
-        if (!await preferences.setBool(
-          _firstCheckInPendingKey,
-          _firstCheckInPending,
-        )) {
-          ASLogger.instance.warning('Unable to save the first check-in prompt');
-          return false;
-        }
-      }
-      if (!await preferences.setInt(progressKey, next)) {
+      if (next == lastStep) await _loadNoticePlayerCount(preferences);
+      if (next == completedProgress) {
+        if (!await _saveCompletion(preferences)) return false;
+      } else if (!await preferences.setInt(progressKey, next)) {
         ASLogger.instance.warning('Unable to save onboarding progress');
         return false;
       }
@@ -304,6 +361,25 @@ class TPOnboardingManager extends ChangeNotifier {
     _position = next;
     notifyListeners();
     return true;
+  }
+
+  Future<bool> _saveCompletion(SharedPreferences preferences) async {
+    final pending = !TPDailyCheckIn.hasStarted(preferences);
+    if (!await preferences.setBool(_firstCheckInPendingKey, pending) ||
+        !await preferences.setInt(progressKey, completedProgress)) {
+      ASLogger.instance.warning('Unable to save onboarding completion');
+      return false;
+    }
+    _firstCheckInPending = pending;
+    return true;
+  }
+
+  Future<void> _loadNoticePlayerCount(SharedPreferences preferences) async {
+    final saved = preferences.getInt(_unlockPlayerCountKey);
+    unlockPlayerCount = saved ?? 3000 + Random().nextInt(2001);
+    if (saved == null) {
+      await preferences.setInt(_unlockPlayerCountKey, unlockPlayerCount);
+    }
   }
 
   Future<DateTime> _loadFirstRewardDeadline(

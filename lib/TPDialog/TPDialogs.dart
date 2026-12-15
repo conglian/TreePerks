@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:fl_toast/fl_toast.dart' as fl_toast;
 import 'package:flutter/material.dart';
 
+import '../TPMainVC/TPHomeTree.dart';
 import '../TPTool/TPAdManger.dart';
 import '../TPTool/TPFonts.dart';
 import '../TPTool/TPHomeProgress.dart';
@@ -18,6 +19,8 @@ import 'TPQuizDialogs.dart';
 import 'TPRewardDialogs.dart';
 
 enum TPExitRetentionAction { exit, keepPlaying }
+
+enum _TPRewardDialogSource { apple, diceTile, quiz }
 
 typedef _TPAdOutcome = ({bool closed, TPAccountDialogKind? problem});
 
@@ -203,7 +206,7 @@ class TPDialogs {
     stage: stage,
     amount: prize,
     requiresAd: true,
-    isDiceTile: true,
+    source: _TPRewardDialogSource.diceTile,
   );
 
   /// 先在同一张苹果弹窗里展示奖励，再等待激励广告关闭。
@@ -212,12 +215,14 @@ class TPDialogs {
     required TPHomeStage stage,
     required double amount,
     VoidCallback? onAdLimit,
+    ({Widget card, Rect? bounds})? appleBalance,
   }) => _showRewardDialog(
     context,
     stage: stage,
     amount: amount,
     requiresAd: true,
     onAdLimit: onAdLimit,
+    appleBalance: appleBalance,
   );
 
   static Future<bool?> _showRewardDialog(
@@ -225,12 +230,20 @@ class TPDialogs {
     required TPHomeStage stage,
     required double amount,
     required bool requiresAd,
-    bool isDiceTile = false,
+    _TPRewardDialogSource source = _TPRewardDialogSource.apple,
+    bool requireClaim = false,
     VoidCallback? onAdLimit,
+    ({Widget card, Rect? bounds})? appleBalance,
   }) async {
-    assert(isDiceTile || stage.isApple);
+    assert(source != _TPRewardDialogSource.apple || stage.isApple);
     var watchingAd = false;
     final collected = TPLocalProvider.instance.tp_pig_level_index;
+    final playsCappedAward =
+        source != _TPRewardDialogSource.quiz &&
+        requiresAd &&
+        TPHomeProgress.isRedAppleAtCap(stage);
+    final interstitialOnBack =
+        !requireClaim && source != _TPRewardDialogSource.apple;
     final outcome = await _present<_TPAdOutcome>(
       context,
       (dialogContext) => StatefulBuilder(
@@ -259,43 +272,79 @@ class TPDialogs {
             }
           }
 
+          void claim() => unawaited(settle(claim: true));
+          void close() => unawaited(settle(claim: false));
+
           return PopScope<_TPAdOutcome>(
-            canPop: !isDiceTile && !watchingAd,
-            onPopInvokedWithResult: isDiceTile
+            canPop: !requireClaim && !interstitialOnBack && !watchingAd,
+            onPopInvokedWithResult: interstitialOnBack
                 ? (didPop, _) {
-                    if (!didPop) unawaited(settle(claim: false));
+                    if (!didPop) close();
                   }
                 : null,
             child: Material(
               type: MaterialType.transparency,
               child: IgnorePointer(
                 ignoring: watchingAd,
-                child: stage.isApple
-                    ? TPAppleRewardDialog(
-                        stage: stage,
-                        amount: amount,
-                        collected: collected,
-                        requiresAd: requiresAd,
-                        onContinue: () => unawaited(settle(claim: true)),
-                        onClose: () => unawaited(settle(claim: false)),
-                      )
-                    : TPDiceTileReward(
-                        reward: (stage: stage, prize: amount),
-                        onPressed: () => unawaited(settle(claim: true)),
-                        onClose: () => unawaited(settle(claim: false)),
-                      ),
+                child: switch (source) {
+                  _TPRewardDialogSource.quiz => TPQuizDialog(
+                    kind: TPQuizDialogKind.rewards,
+                    rewardAmount: amount,
+                    rewardStage: stage,
+                    requiresAd: requiresAd,
+                    showCloseButton: !requireClaim,
+                    onClaim: claim,
+                    onClose: close,
+                  ),
+                  _ when stage.isApple => TPAppleRewardDialog(
+                    stage: stage,
+                    amount: amount,
+                    collected: collected,
+                    requiresAd: requiresAd,
+                    onContinue: claim,
+                    onClose: close,
+                  ),
+                  _ => TPDiceTileReward(
+                    reward: (stage: stage, prize: amount),
+                    onPressed: claim,
+                    onClose: close,
+                  ),
+                },
               ),
             ),
           );
         },
       ),
-      barrierColor: isDiceTile
-          ? const Color(0xBF000000)
-          : const Color(0xD9000000),
+      barrierColor: source == _TPRewardDialogSource.apple
+          ? const Color(0xD9000000)
+          : const Color(0xBF000000),
     );
     if (outcome == null || !context.mounted) return outcome?.closed;
-    return _finishRewardAd(context, outcome, onAdLimit: onAdLimit);
+    final approved = await _finishRewardAd(
+      context,
+      outcome,
+      onAdLimit: onAdLimit,
+    );
+    if (approved && playsCappedAward && context.mounted) {
+      await _showCappedAppleEarnings(context, amount, appleBalance);
+    }
+    return approved;
   }
+
+  static Future<void> _showCappedAppleEarnings(
+    BuildContext context,
+    double amount,
+    ({Widget card, Rect? bounds})? appleBalance,
+  ) => _showEarningsAnimation(
+    context,
+    stage: TPHomeStage.redApple,
+    amount: amount,
+    paymentIndex: TPLocalProvider.instance.tp_account_seled_index,
+    balanceCard: appleBalance?.card,
+    balanceBounds: appleBalance?.bounds,
+    tree: TPHomeTree.poster(TPHomeStage.redApple),
+    cappedAppleCount: TPHomeProgress.redAppleGoal,
+  );
 
   static Future<_TPAdOutcome> _watchAd(
     BuildContext context,
@@ -397,7 +446,7 @@ class TPDialogs {
     ),
   );
 
-  /// 展示已结算的奖励。苹果阶段的来源共用同一个获得弹窗。
+  /// 展示已结算的奖励。可让直接领取的入口跳过苹果确认弹窗。
   static Future<void> showHomeEarnings(
     BuildContext context, {
     required TPHomeStage stage,
@@ -407,30 +456,53 @@ class TPDialogs {
     Rect? balanceBounds,
     required Widget tree,
     bool rewardAdCompleted = false,
+    bool directAnimation = false,
   }) {
-    if (stage.isApple) {
+    if (stage.isApple && !directAnimation) {
       return showAppleReward(
         context,
         stage: stage,
         amount: amount,
         rewardAdCompleted: rewardAdCompleted,
+        appleBalance: (card: balanceCard, bounds: balanceBounds),
       );
     }
-    return _show(
+    return _showEarningsAnimation(
       context,
-      TPPaymentConfig.paymentIndex(paymentIndex) == 1
-          ? TPRewardDialogKind.moneyAwardAlternate
-          : TPRewardDialogKind.moneyAward,
-      (kind, close, _) => TPEarningsAnimation(
-        cashApp: kind == TPRewardDialogKind.moneyAwardAlternate,
-        balanceCard: balanceCard,
-        balanceBounds: balanceBounds,
-        tree: tree,
-        rewardLabel: TPHomeProgress.rewardLabel(stage, amount),
-        onCompleted: close,
-      ),
+      stage: stage,
+      amount: amount,
+      paymentIndex: paymentIndex,
+      balanceCard: balanceCard,
+      balanceBounds: balanceBounds,
+      tree: tree,
     );
   }
+
+  static Future<void> _showEarningsAnimation(
+    BuildContext context, {
+    required TPHomeStage stage,
+    required double amount,
+    required int paymentIndex,
+    Widget? balanceCard,
+    Rect? balanceBounds,
+    required Widget tree,
+    int? cappedAppleCount,
+  }) => _show(
+    context,
+    TPPaymentConfig.paymentIndex(paymentIndex) == 1
+        ? TPRewardDialogKind.moneyAwardAlternate
+        : TPRewardDialogKind.moneyAward,
+    (kind, close, _) => TPEarningsAnimation(
+      cashApp: kind == TPRewardDialogKind.moneyAwardAlternate,
+      balanceCard: balanceCard,
+      balanceBounds: balanceBounds,
+      tree: tree,
+      rewardLabel: TPHomeProgress.rewardLabel(stage, amount),
+      appleAsset: TPHomeProgress.appleAsset(stage),
+      cappedAppleCount: cappedAppleCount,
+      onCompleted: close,
+    ),
+  );
 
   /// 本次奖励和结算后的实收总量分别显示，集满时进度保持在阶段上限。
   static Future<void> showAppleReward(
@@ -438,12 +510,14 @@ class TPDialogs {
     required TPHomeStage stage,
     required double amount,
     bool rewardAdCompleted = false,
+    ({Widget card, Rect? bounds})? appleBalance,
   }) async {
     await _showRewardDialog(
       context,
       stage: stage,
       amount: amount,
       requiresAd: !rewardAdCompleted && TPHomeProgress.isRedAppleAtCap(stage),
+      appleBalance: appleBalance,
     );
   }
 
@@ -460,33 +534,19 @@ class TPDialogs {
         },
       );
 
-  /// Returns true when the player accepts the displayed Quiz reward.
+  /// 普通答题在激励广告关闭后发奖，引导答题直接发奖。
   static Future<bool?> showQuizAnswerReward(
     BuildContext context, {
     required TPHomeStage stage,
     required double? amount,
-  }) => _present<bool>(
+    bool requireClaim = false,
+  }) => _showRewardDialog(
     context,
-    (dialogContext) {
-      void finish(bool claimed) {
-        if (ModalRoute.isCurrentOf(dialogContext) == true) {
-          Navigator.of(dialogContext).pop(claimed);
-        }
-      }
-
-      return Material(
-        type: MaterialType.transparency,
-        child: TPQuizDialog(
-          kind: TPQuizDialogKind.rewards,
-          rewardAmount: amount ?? 0,
-          rewardStage: stage,
-          onClose: () => finish(false),
-          onClaim: () => finish(true),
-        ),
-      );
-    },
-    barrierDismissible: true,
-    barrierColor: const Color(0xBF000000),
+    stage: stage,
+    amount: amount ?? 0,
+    requiresAd: !requireClaim && (amount ?? 0) > 0,
+    source: _TPRewardDialogSource.quiz,
+    requireClaim: requireClaim,
   );
 
   static Future<void> showEvent(BuildContext context, TPEventDialogKind kind) =>
@@ -504,6 +564,50 @@ class TPDialogs {
           _ => const Color(0xBF000000),
         },
       );
+
+  /// 余额达标时先展示运营横幅，再引导还未登记收款信息的用户。
+  static Future<void> showWithdrawalMilestone(
+    BuildContext context, {
+    required double balance,
+    required int paymentIndex,
+    required bool Function() hasPaymentInformation,
+  }) => _show(context, TPEventDialogKind.firstWithdrawal, (kind, close, next) {
+    final dialog = TPEventDialog(
+      kind: kind,
+      earnings: balance,
+      initialPaymentMethod: TPEventPaymentMethod
+          .values[TPPaymentConfig.paymentIndex(paymentIndex)],
+      onClose: close,
+      onNext: next,
+      onPaymentSubmit: (method, account) async {
+        final saved = await TPLocalProvider.instance.savePaymentInformation(
+          method.index,
+          account,
+        );
+        if (saved) close();
+        return saved;
+      },
+    );
+    return switch (kind) {
+      TPEventDialogKind.firstWithdrawal => _TPWithdrawalTimedStage(
+        duration: const Duration(seconds: 2),
+        onElapsed: () {
+          if (hasPaymentInformation()) {
+            close();
+          } else {
+            next(TPEventDialogKind.withdrawalEncouragement);
+          }
+        },
+        child: IgnorePointer(child: dialog),
+      ),
+      TPEventDialogKind.withdrawalEncouragement => _TPWithdrawalTimedStage(
+        duration: const Duration(milliseconds: 1800),
+        onElapsed: () => next(TPEventDialogKind.secureWinnings),
+        child: dialog,
+      ),
+      _ => dialog,
+    };
+  });
 
   static Future<void> showReward(
     BuildContext context,
@@ -600,6 +704,53 @@ class TPDialogs {
   }
 }
 
+class _TPWithdrawalTimedStage extends StatefulWidget {
+  const _TPWithdrawalTimedStage({
+    required this.duration,
+    required this.onElapsed,
+    required this.child,
+  });
+
+  final Duration duration;
+  final VoidCallback onElapsed;
+  final Widget child;
+
+  @override
+  State<_TPWithdrawalTimedStage> createState() =>
+      _TPWithdrawalTimedStageState();
+}
+
+class _TPWithdrawalTimedStageState extends State<_TPWithdrawalTimedStage> {
+  Timer? _timer;
+  bool _finished = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != true) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (!_finished) {
+      _timer ??= Timer(widget.duration, () {
+        _timer = null;
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          _finished = true;
+          widget.onElapsed();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _TPFirstDiceWheelRoute extends StatefulWidget {
   const _TPFirstDiceWheelRoute({required this.wheel});
 
@@ -666,7 +817,9 @@ class _TPDialogFlowState<T extends Enum> extends State<_TPDialogFlow<T>> {
   late T _kind = widget.initialKind;
 
   void _close() {
-    if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).pop();
+    if (mounted && ModalRoute.isCurrentOf(context) == true) {
+      Navigator.of(context).pop();
+    }
   }
 
   void _next(T kind) {

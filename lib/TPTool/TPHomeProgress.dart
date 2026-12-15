@@ -130,6 +130,7 @@ class TPHomeProgress {
     int? birdChestCount,
     DateTime? daySevenCheckIn,
     MapEntry<String, List<String>>? diceWheelRecord,
+    MapEntry<String, int>? onboardingQuizRecord,
   }) async {
     if (!prize.isFinite || prize <= 0) return null;
     final preferences = await SharedPreferences.getInstance();
@@ -174,7 +175,8 @@ class TPHomeProgress {
     if (nextBubbleDeadline == null &&
         birdChestCount == null &&
         checkIn == null &&
-        diceWheelRecord == null) {
+        diceWheelRecord == null &&
+        onboardingQuizRecord == null) {
       if (changes.isNotEmpty) await _saveReward(preferences, changes);
     } else {
       // Store absolute values so an interrupted claim can be replayed once.
@@ -187,6 +189,9 @@ class TPHomeProgress {
       }
       if (diceWheelRecord != null) {
         changes[diceWheelRecord.key] = diceWheelRecord.value;
+      }
+      if (onboardingQuizRecord != null) {
+        changes[onboardingQuizRecord.key] = onboardingQuizRecord.value;
       }
       await _commitClaim(preferences, changes);
     }
